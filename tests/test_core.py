@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -15,12 +17,12 @@ from song_sorter.scanner import (
     CONFLICT_RENAME,
     CONFLICT_SKIP,
     STATUS_MOVE,
-    STATUS_SAME,
     STATUS_SKIP,
     STRUCTURE_ALBUM,
     STRUCTURE_ARTIST_ALBUM,
     Track,
     UNKNOWN_SKIP,
+    count_subfolders,
     make_items,
     refresh_plan,
     scan_folder,
@@ -105,11 +107,24 @@ class ScanTest(unittest.TestCase):
         self.assertEqual([c.name for c in by_name["歌B.flac"].companions], ["歌B.txt"])
         self.assertEqual(by_name["歌A.flac"].album, UNKNOWN_ALBUM)
 
-    def test_scan_recursive_uses_folder_name_as_album(self):
-        self._touch("专辑X/歌.flac")
-        tracks = scan_folder(self.root, recursive=True)
-        self.assertEqual(len(tracks), 1)
-        self.assertEqual(tracks[0].album, "专辑X")
+    def test_scan_ignores_subfolders(self):
+        self._touch("A/B/C/歌.flac")
+        self.assertEqual(scan_folder(self.root), [])
+
+    def test_scan_does_not_borrow_folder_name(self):
+        self._touch("专辑X/深层.flac")
+        self._touch("散歌.flac")
+        tracks = scan_folder(self.root)
+        self.assertEqual([t.path.name for t in tracks], ["散歌.flac"])
+        self.assertEqual(tracks[0].album, UNKNOWN_ALBUM)
+        self.assertEqual(tracks[0].source, "none")
+
+    def test_count_subfolders_ignores_hidden_and_files(self):
+        self._touch("歌.flac")
+        for name in ("专辑A", "专辑B", "专辑C", ".git"):
+            (self.root / name).mkdir()
+        self.assertEqual(count_subfolders(self.root), 3)
+        self.assertEqual(count_subfolders(self.root / "不存在"), 0)
 
     def test_scan_rejects_missing_folder(self):
         with self.assertRaises(NotADirectoryError):
@@ -167,6 +182,14 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(items[0].status, STATUS_MOVE)
         self.assertEqual(items[1].status, "conflict")
 
+    def test_summary_has_no_same_key(self):
+        items = make_items([self._track("a.flac")])
+        refresh_plan(items, self.root)
+        self.assertEqual(
+            set(summarize(items)),
+            {"total", "move", "skip", "conflict", "error", "selected", "albums", "lyrics"},
+        )
+
 
 class ExecuteUndoTest(unittest.TestCase):
     def setUp(self):
@@ -203,19 +226,15 @@ class ExecuteUndoTest(unittest.TestCase):
 
     def test_second_run_is_noop(self):
         execute_plan(self._items(), self.root)
-        moved = Track(
-            path=self.root / "专辑A" / "歌A.flac",
-            title="歌A",
-            artist="歌手",
-            album="专辑A",
-            companions=[self.root / "专辑A" / "歌A.lrc"],
-        )
-        items = make_items([moved])
+        # 已经搬进专辑文件夹的文件在子文件夹里，再次扫描看不到它们
+        tracks = scan_folder(self.root)
+        self.assertEqual(tracks, [])
+        items = make_items(tracks)
         refresh_plan(items, self.root)
-        self.assertEqual(items[0].status, STATUS_SAME)
         self.assertEqual(summarize(items)["selected"], 0)
         result = execute_plan(items, self.root)
         self.assertEqual(result.moved_files, 0)
+        self.assertIsNone(result.journal)
 
     def test_undo_restores_everything(self):
         items = self._items()
@@ -242,6 +261,19 @@ class ExecuteUndoTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
+    def test_recursive_option_is_gone(self):
+        from song_sorter.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "歌 - 歌手.flac").write_bytes(b"audio")
+            before = sorted(p.name for p in root.iterdir())
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main([str(root), "--recursive"])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), before)
+
     def test_dry_run_changes_nothing(self):
         from song_sorter.cli import main
 

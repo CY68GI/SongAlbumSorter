@@ -20,13 +20,13 @@ from .scanner import (
     CONFLICT_SKIP,
     STATUS_CONFLICT,
     STATUS_MOVE,
-    STATUS_SAME,
     STATUS_SKIP,
     STRUCTURE_ALBUM,
     STRUCTURE_ARTIST_ALBUM,
     STRUCTURE_LABELS,
     UNKNOWN_FOLDER,
     UNKNOWN_SKIP,
+    count_subfolders,
     make_items,
     refresh_plan,
     scan_folder,
@@ -42,7 +42,6 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 
 STATUS_TEXT = {
     STATUS_MOVE: "待移动",
-    STATUS_SAME: "已就位",
     STATUS_SKIP: "跳过",
     STATUS_CONFLICT: "冲突",
 }
@@ -176,10 +175,6 @@ class App:
         ttk.Checkbutton(
             options, text="一并移动歌词", variable=self.lyrics_var
         ).pack(side="left")
-        self.recursive_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            options, text="含子文件夹", variable=self.recursive_var
-        ).pack(side="left", padx=(12, 0))
 
         self.dark_var = tk.BooleanVar(value=self.theme_name == theme.THEME_DARK)
         self.theme_btn = ttk.Checkbutton(
@@ -275,7 +270,6 @@ class App:
         if self.config.get("unknown") == UNKNOWN_SKIP:
             self.unknown_var.set("保持原地")
         self.lyrics_var.set(bool(self.config.get("lyrics", True)))
-        self.recursive_var.set(bool(self.config.get("recursive", False)))
         self.dark_var.set(self.theme_name == theme.THEME_DARK)
 
     def toggle_theme(self) -> None:
@@ -295,7 +289,6 @@ class App:
             "conflict": self.conflict(),
             "unknown": self.unknown(),
             "lyrics": self.lyrics_var.get(),
-            "recursive": self.recursive_var.get(),
             "theme": self.theme_name,
         }
         try:
@@ -339,11 +332,10 @@ class App:
             messagebox.showwarning(APP_TITLE, "请先选择一个存在的文件夹。")
             return
         root = Path(folder).resolve()
-        recursive = self.recursive_var.get()
         self._set_busy(True, f"正在扫描 {root} …")
 
         def work():
-            return root, scan_folder(root, recursive=recursive)
+            return root, scan_folder(root)
 
         _run_task(self.root, work, self._on_scanned, self._on_error)
 
@@ -354,8 +346,19 @@ class App:
         self.refresh()
         self._set_busy(False)
         if not tracks:
-            self.summary_var.set("这个文件夹里没有找到音频文件。")
+            self._explain_empty(root)
         self._save_config()
+
+    def _explain_empty(self, root: Path) -> None:
+        """空结果必须说清楚：不是没找到歌，而是子文件夹里的歌已经算分好类了。"""
+        subfolders = count_subfolders(root)
+        if subfolders:
+            self.summary_var.set(
+                f"本层没有未分类的音乐。子文件夹里有 {subfolders} 个文件夹，"
+                "按「在文件夹里 = 已分类」跳过了；要整理其中的歌，请先移到这一层再扫描。"
+            )
+        else:
+            self.summary_var.set("这个文件夹是空的，没有音频文件。")
 
     def _on_error(self, exc: Exception) -> None:
         self._set_busy(False)
@@ -391,7 +394,7 @@ class App:
         stats = summarize(self.items)
         missing = sum(1 for i in self.items if i.track.album == UNKNOWN_ALBUM)
         text = (
-            f"共 {stats['total']} 首 · 待移动 {stats['selected']} · 已就位 {stats['same']} · "
+            f"共 {stats['total']} 首 · 待移动 {stats['selected']} · "
             f"跳过 {stats['skip']} · 目标专辑 {stats['albums']} 个 · 随行歌词 {stats['lyrics']} 个"
         )
         if missing:
@@ -418,8 +421,6 @@ class App:
             return ("conflict",)
         if item.status == STATUS_SKIP:
             return ("warn",) if item.track.album == UNKNOWN_ALBUM else ("skip",)
-        if item.status == STATUS_SAME:
-            return ("same",)
         if item.track.album == UNKNOWN_ALBUM:
             return ("warn",)
         return ("move",)

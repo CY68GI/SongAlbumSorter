@@ -28,7 +28,6 @@ from .naming import UNKNOWN_ALBUM
 
 STATUS_MARK = {
     "move": "→",
-    "same": "=",
     "skip": "-",
     "conflict": "!",
     "error": "x",
@@ -62,7 +61,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gui", action="store_true", help="强制打开图形界面")
     parser.add_argument("--apply", action="store_true", help="真正移动文件（默认只预演）")
     parser.add_argument("--undo", action="store_true", help="撤销这个文件夹里最近一次整理")
-    parser.add_argument("--recursive", action="store_true", help="同时扫描子文件夹")
     parser.add_argument(
         "--structure",
         choices=[STRUCTURE_ALBUM, STRUCTURE_ARTIST_ALBUM],
@@ -111,7 +109,7 @@ def _print_plan(items, root: Path) -> None:
     stats = summarize(items)
     print(
         f"\n合计 {stats['total']} 首 · 待移动 {stats['selected']} · "
-        f"已就位 {stats['same']} · 跳过 {stats['skip']} · "
+        f"跳过 {stats['skip']} · "
         f"冲突 {stats['conflict']} · 目标专辑 {stats['albums']} 个 · "
         f"随行歌词 {stats['lyrics']} 个"
     )
@@ -141,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ! {err}")
         return 0 if not result.errors else 1
 
-    tracks = scan_folder(root, recursive=args.recursive)
+    tracks = scan_folder(root)
     items = make_items(tracks)
     refresh_plan(items, root, structure=args.structure, conflict=args.conflict, unknown=args.unknown)
 

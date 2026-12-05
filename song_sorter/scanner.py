@@ -30,7 +30,6 @@ UNKNOWN_FOLDER = "folder"  # 放进「未知专辑」
 UNKNOWN_SKIP = "skip"  # 保持原地
 
 STATUS_MOVE = "move"
-STATUS_SAME = "same"
 STATUS_SKIP = "skip"
 STATUS_CONFLICT = "conflict"
 STATUS_ERROR = "error"
@@ -54,26 +53,34 @@ class Track:
         return self.album_artist or self.artist
 
 
-def _iter_files(folder: Path, recursive: bool):
-    pattern = folder.rglob("*") if recursive else folder.glob("*")
-    for path in pattern:
+def _iter_files(folder: Path):
+    """只给出根层的音频文件；子文件夹里的文件已经被视为分好类了。"""
+    for path in folder.glob("*"):
         if path.is_file() and path.suffix.lower() in MEDIA_EXTS and not path.name.startswith("."):
-            if any(part.startswith(".") for part in path.relative_to(folder).parts):
-                continue
             yield path
 
 
-def _index_lyrics(folder: Path, recursive: bool) -> dict[Path, list[Path]]:
+def _index_lyrics(folder: Path) -> dict[Path, list[Path]]:
     allowed = LYRIC_EXTS | LYRIC_EXTS_EXACT_ONLY
     index: dict[Path, list[Path]] = {}
-    iterator = folder.rglob("*") if recursive else folder.glob("*")
-    for path in iterator:
+    for path in folder.glob("*"):
         if not path.is_file() or path.suffix.lower() not in allowed:
             continue
         if path.name.startswith("."):
             continue
         index.setdefault(path.parent, []).append(path)
     return index
+
+
+def count_subfolders(folder: str | Path) -> int:
+    """数一数根层下有几个可见的子文件夹，用来解释“为什么一首都没有”。
+
+    只列目录项，不进入任何目录，也不读任何标签。
+    """
+    try:
+        return sum(1 for p in Path(folder).iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return 0
 
 
 def _pick_companions(media: Path, candidates: list[Path], used: set[Path]) -> list[Path]:
@@ -110,16 +117,17 @@ def _pick_companions(media: Path, candidates: list[Path], used: set[Path]) -> li
     return picked
 
 
-def scan_folder(folder: str | Path, recursive: bool = False) -> list[Track]:
+def scan_folder(folder: str | Path) -> list[Track]:
+    """扫描根层的音频文件。子文件夹一律视为已分类，不读取、不返回。"""
     folder = Path(folder).expanduser().resolve()
     if not folder.is_dir():
         raise NotADirectoryError(f"文件夹不存在：{folder}")
 
-    lyrics_index = _index_lyrics(folder, recursive)
+    lyrics_index = _index_lyrics(folder)
     used_lyrics: set[Path] = set()
     tracks: list[Track] = []
 
-    for media in sorted(_iter_files(folder, recursive), key=lambda p: p.name.lower()):
+    for media in sorted(_iter_files(folder), key=lambda p: p.name.lower()):
         meta = read_metadata(media)
         track = Track(
             path=media,
@@ -133,14 +141,9 @@ def scan_folder(folder: str | Path, recursive: bool = False) -> list[Track]:
         )
 
         if not track.album:
-            parent = media.parent
-            if recursive and parent != folder:
-                track.album = parent.name
-                track.source = "folder"
-            else:
-                track.album = UNKNOWN_ALBUM
-                track.warnings.append("缺少专辑标签，将放入「未知专辑」")
-                track.source = "none"
+            track.album = UNKNOWN_ALBUM
+            track.warnings.append("缺少专辑标签，将放入「未知专辑」")
+            track.source = "none"
 
         track.companions = _pick_companions(media, lyrics_index.get(media.parent, []), used_lyrics)
         tracks.append(track)
@@ -211,11 +214,6 @@ def refresh_plan(
             item.note = f"与其他文件同名：{claimed[target_file].name}"
             continue
 
-        if item.track.path.parent == target_dir and item.track.path.name == target_file.name:
-            item.status = STATUS_SAME
-            claimed[target_file] = item
-            continue
-
         if target_file.exists():
             if conflict == CONFLICT_RENAME:
                 target_file = unique_path(target_file)
@@ -245,7 +243,7 @@ def refresh_plan(
 
 
 def summarize(items: list[PlanItem]) -> dict:
-    counts = {STATUS_MOVE: 0, STATUS_SAME: 0, STATUS_SKIP: 0, STATUS_CONFLICT: 0, STATUS_ERROR: 0}
+    counts = {STATUS_MOVE: 0, STATUS_SKIP: 0, STATUS_CONFLICT: 0, STATUS_ERROR: 0}
     for item in items:
         counts[item.status] = counts.get(item.status, 0) + 1
     return {
