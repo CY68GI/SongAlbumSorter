@@ -83,6 +83,14 @@ def count_subfolders(folder: str | Path) -> int:
         return 0
 
 
+def count_audio(folder: str | Path) -> int:
+    """数根层有几个音频文件：只列目录项、不读标签，上万个文件也很快。"""
+    try:
+        return sum(1 for _ in _iter_files(Path(folder)))
+    except OSError:
+        return 0
+
+
 def _pick_companions(media: Path, candidates: list[Path], used: set[Path]) -> list[Path]:
     """先找完全同名的歌词，再允许唯一的前缀匹配。"""
     stem = media.stem.lower()
@@ -117,17 +125,25 @@ def _pick_companions(media: Path, candidates: list[Path], used: set[Path]) -> li
     return picked
 
 
-def scan_folder(folder: str | Path) -> list[Track]:
-    """扫描根层的音频文件。子文件夹一律视为已分类，不读取、不返回。"""
+def scan_folder(folder: str | Path, limit: int | None = None) -> list[Track]:
+    """扫描根层的音频文件。子文件夹一律视为已分类，不读取、不返回。
+
+    ``limit`` 在读取标签之前截断，所以“每批 200”同时也限住了单次扫描的耗时，
+    不是“先读完全部再截前 200”。排序按文件名，同一批重复扫描得到同一集合。
+    """
     folder = Path(folder).expanduser().resolve()
     if not folder.is_dir():
         raise NotADirectoryError(f"文件夹不存在：{folder}")
+
+    paths = sorted(_iter_files(folder), key=lambda p: p.name.lower())
+    if limit is not None:
+        paths = paths[: max(int(limit), 0)]
 
     lyrics_index = _index_lyrics(folder)
     used_lyrics: set[Path] = set()
     tracks: list[Track] = []
 
-    for media in sorted(_iter_files(folder), key=lambda p: p.name.lower()):
+    for media in paths:
         meta = read_metadata(media)
         track = Track(
             path=media,

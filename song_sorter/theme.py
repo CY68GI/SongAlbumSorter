@@ -24,14 +24,18 @@ PALETTES = {
         "text": "#1F2328",
         "muted": "#6B7280",
         "border": "#D5D9DE",
+        "hairline": "#E3E6EA",
         "accent": "#2F6FEB",
         "accent_fg": "#FFFFFF",
+        "primary": "#2F6FEB",
+        "primary_hover": "#2560D4",
+        "primary_fg": "#FFFFFF",
+        "danger_fg": "#B4232A",
         "hover": "#E8EDF5",
         "heading_bg": "#EAECEF",
         "heading_hover": "#E1E4E8",
         "sel_bg": "#2F6FEB",
         "sel_fg": "#FFFFFF",
-        "same_fg": "#7A7A7A",
         "skip_fg": "#8A9199",
         "skip_bg": "#F1F2F4",
         "conflict_bg": "#FBE4E4",
@@ -47,14 +51,18 @@ PALETTES = {
         "text": "#E8E9EB",
         "muted": "#9BA1A8",
         "border": "#3A3C42",
+        "hairline": "#2C2E33",
         "accent": "#5B9BFF",
         "accent_fg": "#0F1115",
+        "primary": "#4C86E8",
+        "primary_hover": "#5B95F2",
+        "primary_fg": "#0F1115",
+        "danger_fg": "#F08A8A",
         "hover": "#2E3136",
         "heading_bg": "#2A2C31",
         "heading_hover": "#34373D",
         "sel_bg": "#2F5D9E",
         "sel_fg": "#FFFFFF",
-        "same_fg": "#8A8F98",
         "skip_fg": "#7E848D",
         "skip_bg": "#26282C",
         "conflict_bg": "#4A2E2E",
@@ -101,6 +109,54 @@ def apply_theme(root: tk.Misc, style: ttk.Style, theme: str) -> dict[str, str]:
     style.configure("TLabel", background=p["bg"], foreground=p["text"])
     style.configure("Hint.TLabel", background=p["bg"], foreground=p["muted"])
     style.configure("Summary.TLabel", background=p["bg"], foreground=p["text"], font=(FONT_FAMILY, 10, "bold"))
+
+    # —— 版面层级用的样式（D2 / D10）——
+    style.configure("Header.TLabel", background=p["bg"], foreground=p["text"], font=(FONT_FAMILY, 15, "bold"))
+    style.configure("Footer.TLabel", background=p["bg"], foreground=p["muted"])
+    style.configure("Status.TLabel", background=p["bg"], foreground=p["text"])
+    style.configure("Card.TFrame", background=p["bg"], bordercolor=p["border"])
+    style.configure("Hairline.TFrame", background=p["hairline"])
+    style.configure("Banner.TLabel", background=p["warn_bg"], foreground=p["warn_fg"], padding=(10, 6))
+    style.configure("Empty.TLabel", background=p["surface"], foreground=p["muted"])
+
+    # 深色切换用：无边框、透明底，hover 才显底色，不跟「执行移动」抢注意力。
+    style.configure(
+        "Ghost.TButton",
+        background=p["bg"],
+        foreground=p["muted"],
+        bordercolor=p["bg"],
+        lightcolor=p["bg"],
+        darkcolor=p["bg"],
+        padding=(8, 3),
+    )
+    style.map(
+        "Ghost.TButton",
+        background=[("active", p["hover"]), ("pressed", p["hover"])],
+        foreground=[("active", p["text"]), ("pressed", p["text"])],
+        bordercolor=[("focus", p["bg"]), ("active", p["bg"])],
+        lightcolor=[("active", p["hover"])],
+        darkcolor=[("active", p["hover"])],
+    )
+
+    # 主色按钮：lightcolor/darkcolor 必须与底色同值，否则 clam 会描一圈浅色边。
+    style.configure(
+        "Primary.TButton",
+        background=p["primary"],
+        foreground=p["primary_fg"],
+        bordercolor=p["primary"],
+        lightcolor=p["primary"],
+        darkcolor=p["primary"],
+        padding=(14, 5),
+        font=(FONT_FAMILY, 10, "bold"),
+    )
+    style.map(
+        "Primary.TButton",
+        background=[("disabled", p["heading_bg"]), ("pressed", p["primary_hover"]), ("active", p["primary_hover"])],
+        foreground=[("disabled", p["muted"]), ("pressed", p["primary_fg"]), ("active", p["primary_fg"])],
+        bordercolor=[("disabled", p["heading_bg"]), ("pressed", p["primary"]), ("active", p["primary"])],
+        lightcolor=[("disabled", p["heading_bg"]), ("pressed", p["primary_hover"]), ("active", p["primary_hover"])],
+        darkcolor=[("disabled", p["heading_bg"]), ("pressed", p["primary_hover"]), ("active", p["primary_hover"])],
+    )
 
     style.configure(
         "TButton",
@@ -219,7 +275,6 @@ def tree_tags(p: dict[str, str]) -> dict[str, dict[str, str]]:
     """表格每行状态对应的颜色。"""
     return {
         "move": {"background": p["surface"], "foreground": p["text"]},
-        "same": {"background": p["surface"], "foreground": p["same_fg"]},
         "skip": {"background": p["skip_bg"], "foreground": p["skip_fg"]},
         "conflict": {"background": p["conflict_bg"], "foreground": p["conflict_fg"]},
         "warn": {"background": p["warn_bg"], "foreground": p["warn_fg"]},

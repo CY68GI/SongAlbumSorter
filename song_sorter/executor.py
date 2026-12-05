@@ -123,9 +123,75 @@ def list_journals(root: str | Path) -> list[Path]:
     return sorted(journal_dir.glob("undo-*.json"), reverse=True)
 
 
+def read_journal(journal_path: str | Path) -> dict:
+    return json.loads(Path(journal_path).read_text(encoding="utf-8"))
+
+
+@dataclass
+class JournalSummary:
+    """一批记录在列表里需要的那几项：时间、文件数、体积、是否已撤销。"""
+
+    path: Path
+    time: str
+    files: int
+    size: int
+    undone_at: str | None = None
+
+    @property
+    def undone(self) -> bool:
+        return bool(self.undone_at)
+
+
+def summarize_journal(journal_path: str | Path) -> JournalSummary:
+    path = Path(journal_path)
+    data = read_journal(path)
+    moves = data.get("moves") or []
+    size = 0
+    for move in moves:
+        # 撤销过的批次文件已经搬回原位，落点找不到就退回到原位置去量
+        for key in ("dst", "src"):
+            try:
+                size += Path(move[key]).stat().st_size
+                break
+            except (OSError, KeyError, TypeError):
+                continue
+    return JournalSummary(
+        path=path,
+        time=data.get("time") or path.stem.replace("undo-", ""),
+        files=len(moves),
+        size=size,
+        undone_at=data.get("undone_at"),
+    )
+
+
+def list_summaries(root: str | Path) -> list[JournalSummary]:
+    """按时间倒序列出该文件夹的历史批次，坏记录跳过而不是报错。"""
+    summaries = []
+    for journal in list_journals(root):
+        try:
+            summaries.append(summarize_journal(journal))
+        except (OSError, ValueError):
+            continue
+    return summaries
+
+
 def latest_journal(root: str | Path) -> Path | None:
-    journals = list_journals(root)
-    return journals[0] if journals else None
+    """最新一条**还没撤销**的记录；撤销过的批次不应该再被当作“上次”。"""
+    for journal in list_journals(root):
+        try:
+            if not read_journal(journal).get("undone_at"):
+                return journal
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def mark_undone(journal_path: str | Path) -> None:
+    """在记录里写上撤销时间；文件保留，历史和“已撤销”状态都还在。"""
+    path = Path(journal_path)
+    data = read_journal(path)
+    data["undone_at"] = datetime.now().isoformat(timespec="seconds")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def undo_journal(journal_path: str | Path) -> UndoResult:
@@ -152,11 +218,11 @@ def undo_journal(journal_path: str | Path) -> UndoResult:
         _prune_empty_dirs(dst.parent, root)
 
     if result.restored and not result.errors:
-        journal_path.unlink(missing_ok=True)
+        # 不删记录：写明撤销时间，列表里标记为已撤销、不再允许重复撤销。
         try:
-            journal_path.parent.rmdir()  # 日志目录空了就一并清掉
-        except OSError:
-            pass
+            mark_undone(journal_path)
+        except OSError as exc:
+            result.errors.append(f"记录未能标记为已撤销：{exc}")
     return result
 
 

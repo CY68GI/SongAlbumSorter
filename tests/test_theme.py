@@ -8,7 +8,19 @@ class ThemeTest(unittest.TestCase):
         light = set(theme.PALETTES[theme.THEME_LIGHT])
         dark = set(theme.PALETTES[theme.THEME_DARK])
         self.assertEqual(light, dark)
-        for key in ("bg", "surface", "text", "accent", "border", "scroll"):
+        for key in (
+            "bg",
+            "surface",
+            "text",
+            "accent",
+            "border",
+            "scroll",
+            "hairline",
+            "primary",
+            "primary_hover",
+            "primary_fg",
+            "danger_fg",
+        ):
             self.assertIn(key, light)
 
     def test_colors_are_hex(self):
@@ -22,7 +34,7 @@ class ThemeTest(unittest.TestCase):
     def test_tree_tags_cover_every_status(self):
         for name in theme.THEME_CHOICES:
             tags = theme.tree_tags(theme.palette(name))
-            self.assertEqual(set(tags), {"move", "same", "skip", "conflict", "warn"})
+            self.assertEqual(set(tags), {"move", "skip", "conflict", "warn"})
             for options in tags.values():
                 self.assertIn("background", options)
                 self.assertIn("foreground", options)

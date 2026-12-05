@@ -5,7 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from song_sorter.executor import execute_plan, latest_journal, undo_journal
+from song_sorter.executor import (
+    execute_plan,
+    latest_journal,
+    list_summaries,
+    read_journal,
+    undo_journal,
+)
+from song_sorter.gui import parse_batch_limit
 from song_sorter.metadata import parse_filename
 from song_sorter.naming import (
     UNKNOWN_ALBUM,
@@ -22,6 +29,7 @@ from song_sorter.scanner import (
     STRUCTURE_ARTIST_ALBUM,
     Track,
     UNKNOWN_SKIP,
+    count_audio,
     count_subfolders,
     make_items,
     refresh_plan,
@@ -130,6 +138,39 @@ class ScanTest(unittest.TestCase):
         with self.assertRaises(NotADirectoryError):
             scan_folder(self.root / "不存在")
 
+    def test_limit_truncates_by_filename_order(self):
+        for name in ("c.flac", "a.flac", "b.flac"):
+            self._touch(name)
+        self.assertEqual([t.path.name for t in scan_folder(self.root, limit=2)], ["a.flac", "b.flac"])
+        # 同一批重复扫描拿到同一集合，不会每次换一批
+        self.assertEqual(
+            [t.path.name for t in scan_folder(self.root, limit=2)],
+            [t.path.name for t in scan_folder(self.root, limit=2)],
+        )
+        self.assertEqual(len(scan_folder(self.root, limit=1000)), 3)
+        self.assertEqual(scan_folder(self.root, limit=0), [])
+        self.assertEqual(len(scan_folder(self.root)), 3)
+
+    def test_count_audio_counts_root_files_only(self):
+        self._touch("a.flac")
+        self._touch("b.mp3")
+        self._touch("c.lrc")
+        self._touch("专辑/d.flac")
+        self.assertEqual(count_audio(self.root), 2)
+        self.assertEqual(count_audio(self.root / "不存在"), 0)
+
+
+class BatchLimitTest(unittest.TestCase):
+    def test_accepts_one_to_thousand(self):
+        self.assertEqual(parse_batch_limit("1"), (1, False))
+        self.assertEqual(parse_batch_limit(" 50 "), (50, False))
+        self.assertEqual(parse_batch_limit("1000"), (1000, False))
+
+    def test_falls_back_to_default(self):
+        for raw in ("0", "-5", "5000", "abc", "", "  ", "2.5", "200首", "２００"):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_batch_limit(raw), (200, True))
+
 
 class PlanTest(unittest.TestCase):
     def setUp(self):
@@ -201,6 +242,12 @@ class ExecuteUndoTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def _touch(self, name: str) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"audio-b")
+        return path
+
     def _items(self):
         track = Track(
             path=self.root / "歌A.flac",
@@ -245,12 +292,42 @@ class ExecuteUndoTest(unittest.TestCase):
         self.assertTrue((self.root / "歌A.flac").is_file())
         self.assertTrue((self.root / "歌A.lrc").is_file())
         self.assertFalse((self.root / "专辑A").exists())
-        self.assertFalse(result.journal.exists())
+        # 记录不再删除：留下撤销时间，可查看但不可重复撤销
+        self.assertTrue(result.journal.is_file())
+        self.assertTrue(read_journal(result.journal).get("undone_at"))
 
     def test_latest_journal(self):
         self.assertIsNone(latest_journal(self.root))
-        execute_plan(self._items(), self.root)
-        self.assertIsNotNone(latest_journal(self.root))
+
+        first = execute_plan(self._items(), self.root).journal
+        self.assertEqual(latest_journal(self.root), first)
+
+        # 再搬一首（另一支曲子，两批记录都保持未撤销）
+        self._touch("歌B.flac")
+        items = make_items(scan_folder(self.root))
+        refresh_plan(items, self.root)
+        second = execute_plan(items, self.root).journal
+        self.assertNotEqual(first, second)
+        self.assertEqual(latest_journal(self.root), second)
+
+        # 撤销最新那批后，latest 回退到较旧的那条（即使它已被撤销也一样）
+        undo_journal(second)
+        self.assertEqual(latest_journal(self.root), first)
+
+    def test_summaries_and_undone_flag(self):
+        result = execute_plan(self._items(), self.root)
+        summaries = list_summaries(self.root)
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0].files, 2)
+        self.assertGreater(summaries[0].size, 0)
+        self.assertFalse(summaries[0].undone)
+
+        undo_journal(result.journal)
+        summaries = list_summaries(self.root)
+        self.assertEqual(len(summaries), 1)
+        self.assertTrue(summaries[0].undone)
+        self.assertTrue(summaries[0].undone_at)
+        self.assertIsNone(latest_journal(self.root))
 
     def test_disabled_items_are_skipped(self):
         items = self._items()
