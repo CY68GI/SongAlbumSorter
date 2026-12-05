@@ -42,7 +42,7 @@ FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。
 
 ## 直接使用
 
-双击 `dist/SongAlbumSorter.exe`（单文件，免安装）：
+双击 `dist/SongAlbumSorter-1.2.0.exe`（单文件，免安装）：
 
 1. 「选择…」挑一个放着散装歌曲的文件夹 —— 只看这一层，已经进子文件夹的专辑不会再被扫一次
 2. 「扫描」→ 看目标文件夹那一列对不对
@@ -50,7 +50,7 @@ FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。
 4. 「执行移动」并确认；一次没搬完的话，下一批会自动接着扫出来
 5. 后悔就点「记录…」，挑一批还原；想换配色，点右上角的「切到深色」 / 「切到浅色」
 
-命令行（`python main.py` 或 `dist/SongAlbumSorter-cli.exe`）：
+命令行（`python main.py` 或 `dist/SongAlbumSorter-1.2.0-cli.exe`）：
 
 ```bat
 main.py "D:\Music"                       :: 预演，只打印计划
@@ -158,8 +158,7 @@ git switch main              :: 回到最新
 pip install -r requirements.txt
 python -m unittest discover -s tests     :: 39 个单元测试
 python tests/gui_check.py "D:\测试曲库"   :: 图形界面自检（会真的移动再撤销，含深色切换）
-python -m PyInstaller --onefile --windowed --name SongAlbumSorter main.py
-python -m PyInstaller --onefile --console --name SongAlbumSorter-cli main.py
+python build.py                          :: 打包 GUI + CLI，文件名自动带版本号
 ```
 
 代码结构：
