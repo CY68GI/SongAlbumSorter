@@ -1,0 +1,270 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from song_sorter.executor import execute_plan, latest_journal, undo_journal
+from song_sorter.metadata import parse_filename
+from song_sorter.naming import (
+    UNKNOWN_ALBUM,
+    album_folder_name,
+    sanitize_component,
+    unique_path,
+)
+from song_sorter.scanner import (
+    CONFLICT_RENAME,
+    CONFLICT_SKIP,
+    STATUS_MOVE,
+    STATUS_SAME,
+    STATUS_SKIP,
+    STRUCTURE_ALBUM,
+    STRUCTURE_ARTIST_ALBUM,
+    Track,
+    UNKNOWN_SKIP,
+    make_items,
+    refresh_plan,
+    scan_folder,
+    summarize,
+)
+
+
+class NamingTest(unittest.TestCase):
+    def test_replaces_windows_illegal_chars(self):
+        self.assertEqual(sanitize_component("PUZZLE/Revive"), "PUZZLE／Revive")
+        self.assertEqual(sanitize_component('a:b*c?d"e<f>g|h\\i'), "a：b＊c？d＂e＜f＞g｜h＼i")
+
+    def test_strips_trailing_dots_and_spaces(self):
+        self.assertEqual(sanitize_component("专辑名... "), "专辑名")
+
+    def test_control_chars_removed(self):
+        self.assertEqual(sanitize_component("专\x00辑\x1f名"), "专辑名")
+
+    def test_reserved_names_escaped(self):
+        self.assertEqual(sanitize_component("CON"), "_CON")
+
+    def test_empty_gets_fallback(self):
+        self.assertEqual(sanitize_component("   "), "未命名")
+        self.assertEqual(sanitize_component("", fallback="未知专辑"), "未知专辑")
+
+    def test_truncates_long_names(self):
+        name = "长" * 200
+        self.assertEqual(len(sanitize_component(name, max_len=90)), 90)
+
+    def test_structure_paths(self):
+        self.assertEqual(
+            album_folder_name("君の名は。", "RADWIMPS", STRUCTURE_ALBUM), Path("君の名は。")
+        )
+        self.assertEqual(
+            album_folder_name("君の名は。", "RADWIMPS", STRUCTURE_ARTIST_ALBUM),
+            Path("RADWIMPS") / "君の名は。",
+        )
+
+    def test_unique_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "歌.flac"
+            target.write_bytes(b"x")
+            self.assertEqual(unique_path(target).name, "歌 (2).flac")
+
+
+class MetadataTest(unittest.TestCase):
+    def test_parse_filename(self):
+        self.assertEqual(parse_filename("My Soul - July"), ("My Soul", "July"))
+        self.assertEqual(
+            parse_filename("Time after time ~花舞う街で~ (Remix) - 倉木麻衣"),
+            ("Time after time ~花舞う街で~ (Remix)", "倉木麻衣"),
+        )
+        self.assertEqual(parse_filename("纯音乐"), ("纯音乐", ""))
+
+
+class ScanTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _touch(self, name: str, content: bytes = b"fake-audio") -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def test_scan_pairs_lyrics_and_warns(self):
+        self._touch("歌A.flac")
+        self._touch("歌A.lrc")
+        self._touch("歌B.flac")
+        self._touch("歌B.txt")
+        self._touch("说明.txt")
+
+        tracks = scan_folder(self.root)
+        self.assertEqual(len(tracks), 2)
+        by_name = {t.path.name: t for t in tracks}
+        self.assertEqual([c.name for c in by_name["歌A.flac"].companions], ["歌A.lrc"])
+        # .txt 只有完全同名才带走
+        self.assertEqual([c.name for c in by_name["歌B.flac"].companions], ["歌B.txt"])
+        self.assertEqual(by_name["歌A.flac"].album, UNKNOWN_ALBUM)
+
+    def test_scan_recursive_uses_folder_name_as_album(self):
+        self._touch("专辑X/歌.flac")
+        tracks = scan_folder(self.root, recursive=True)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0].album, "专辑X")
+
+    def test_scan_rejects_missing_folder(self):
+        with self.assertRaises(NotADirectoryError):
+            scan_folder(self.root / "不存在")
+
+
+class PlanTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _track(self, name: str, album: str = "专辑A", artist: str = "歌手") -> Track:
+        path = self.root / name
+        path.write_bytes(b"audio")
+        return Track(path=path, title=name, artist=artist, album=album)
+
+    def test_plan_targets_and_summary(self):
+        items = make_items([self._track("a.flac"), self._track("b.flac")])
+        refresh_plan(items, self.root, structure=STRUCTURE_ALBUM)
+        self.assertEqual(items[0].target_dir, self.root / "专辑A")
+        self.assertEqual(items[0].status, STATUS_MOVE)
+        self.assertEqual(summarize(items)["selected"], 2)
+
+    def test_illegal_album_name_is_sanitized(self):
+        items = make_items([self._track("a.flac", album="PUZZLE/Revive")])
+        refresh_plan(items, self.root)
+        self.assertEqual(items[0].target_dir, self.root / "PUZZLE／Revive")
+
+    def test_conflict_skip_and_rename(self):
+        album_dir = self.root / "专辑A"
+        album_dir.mkdir()
+        (album_dir / "a.flac").write_bytes(b"old")
+        items = make_items([self._track("a.flac")])
+
+        refresh_plan(items, self.root, conflict=CONFLICT_SKIP)
+        self.assertEqual(items[0].status, STATUS_SKIP)
+
+        refresh_plan(items, self.root, conflict=CONFLICT_RENAME)
+        self.assertEqual(items[0].status, STATUS_MOVE)
+        self.assertEqual(items[0].target_file.name, "a (2).flac")
+
+    def test_unknown_album_can_stay_put(self):
+        items = make_items([self._track("a.flac", album=UNKNOWN_ALBUM)])
+        refresh_plan(items, self.root, unknown=UNKNOWN_SKIP)
+        self.assertEqual(items[0].status, STATUS_SKIP)
+        refresh_plan(items, self.root)
+        self.assertEqual(items[0].status, STATUS_MOVE)
+
+    def test_duplicate_target_detected(self):
+        items = make_items([self._track("同名.flac"), self._track("同名.flac")])
+        refresh_plan(items, self.root)
+        self.assertEqual(items[0].status, STATUS_MOVE)
+        self.assertEqual(items[1].status, "conflict")
+
+
+class ExecuteUndoTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "歌A.flac").write_bytes(b"audio-a")
+        (self.root / "歌A.lrc").write_text("[00:00.00]歌词", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _items(self):
+        track = Track(
+            path=self.root / "歌A.flac",
+            title="歌A",
+            artist="歌手",
+            album="专辑A",
+            companions=[self.root / "歌A.lrc"],
+        )
+        items = make_items([track])
+        refresh_plan(items, self.root)
+        return items
+
+    def test_execute_moves_audio_and_lyrics(self):
+        items = self._items()
+        result = execute_plan(items, self.root)
+        self.assertTrue(result.ok, result.errors)
+        self.assertEqual(result.moved_tracks, 1)
+        self.assertEqual(result.moved_files, 2)
+        self.assertTrue((self.root / "专辑A" / "歌A.flac").is_file())
+        self.assertTrue((self.root / "专辑A" / "歌A.lrc").is_file())
+        self.assertFalse((self.root / "歌A.flac").exists())
+        self.assertTrue(result.journal and result.journal.is_file())
+
+    def test_second_run_is_noop(self):
+        execute_plan(self._items(), self.root)
+        moved = Track(
+            path=self.root / "专辑A" / "歌A.flac",
+            title="歌A",
+            artist="歌手",
+            album="专辑A",
+            companions=[self.root / "专辑A" / "歌A.lrc"],
+        )
+        items = make_items([moved])
+        refresh_plan(items, self.root)
+        self.assertEqual(items[0].status, STATUS_SAME)
+        self.assertEqual(summarize(items)["selected"], 0)
+        result = execute_plan(items, self.root)
+        self.assertEqual(result.moved_files, 0)
+
+    def test_undo_restores_everything(self):
+        items = self._items()
+        result = execute_plan(items, self.root)
+        undo = undo_journal(result.journal)
+        self.assertTrue(undo.errors == [], undo.errors)
+        self.assertEqual(undo.restored, 2)
+        self.assertTrue((self.root / "歌A.flac").is_file())
+        self.assertTrue((self.root / "歌A.lrc").is_file())
+        self.assertFalse((self.root / "专辑A").exists())
+        self.assertFalse(result.journal.exists())
+
+    def test_latest_journal(self):
+        self.assertIsNone(latest_journal(self.root))
+        execute_plan(self._items(), self.root)
+        self.assertIsNotNone(latest_journal(self.root))
+
+    def test_disabled_items_are_skipped(self):
+        items = self._items()
+        items[0].enabled = False
+        result = execute_plan(items, self.root)
+        self.assertEqual(result.moved_files, 0)
+        self.assertTrue((self.root / "歌A.flac").exists())
+
+
+class CliTest(unittest.TestCase):
+    def test_dry_run_changes_nothing(self):
+        from song_sorter.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "歌 - 歌手.flac").write_bytes(b"audio")
+            (root / "歌 - 歌手.lrc").write_text("词", encoding="utf-8")
+            before = sorted(p.name for p in root.iterdir())
+            code = main([str(root), "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), before)
+
+    def test_apply_then_undo(self):
+        from song_sorter.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "歌 - 歌手.flac").write_bytes(b"audio")
+            self.assertEqual(main([str(root), "--apply"]), 0)
+            self.assertTrue((root / UNKNOWN_ALBUM / "歌 - 歌手.flac").is_file())
+            self.assertEqual(main([str(root), "--undo"]), 0)
+            self.assertTrue((root / "歌 - 歌手.flac").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
