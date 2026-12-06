@@ -99,7 +99,12 @@ class TrackTableModel(QAbstractTableModel):
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return self.HEADERS[section]
+            # 首列表头格让给“全选”勾选框，再写列名就会和框重叠
+            return "" if section == self.COL_SELECT else self.HEADERS[section]
+        if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
+            if section == self.COL_SELECT:
+                return "移动"
+            return None
         if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole:
             if section == self.COL_SELECT:
                 return int(Qt.AlignCenter)

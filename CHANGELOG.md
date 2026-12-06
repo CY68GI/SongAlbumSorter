@@ -21,22 +21,29 @@
 - **阴影只留三处**：FAB（elevation 3）、应用内对话框（elevation 3）、弹出菜单（elevation 2）。
   阴影改为预渲染位图，按尺寸 × 圆角 × 层级 × 主题 × 缩放比缓存，换主题时清空，
   每帧只做一次位图绘制（复绘 0.01 ms，重新模糊要 2.7 ms）。
-- **静态形态修正**：选项行顶端对齐（分段按钮、下拉、文本框框体顶边同线）；分段按钮未选中文字
+- **静态形态修正**：选项行顶端对齐（分段按钮、下拉、文本框装在同一个 56dp 外壳里，顶边同线）；
+  分段按钮未选中文字
   由主色改 `on_surface`，去掉段间分隔线；开关未选中改 2dp 描边 + 16dp 滑块；标签芯片改 8dp 圆角
   自绘（样式表的圆角不裁背景）；滚动条收到 4dp、悬停 8dp、无可见轨道；专辑名不再当链接（去掉主色
   与下划线，行尾给编辑提示图标）；全选移到表头首列与行首同轴；应用栏在列表滚动后换底色。
+- **分段按钮降到 32dp**：56dp 的标签外壳里标签占掉顶上 16dp，40dp 的分段按钮居中后顶边落到 12dp，
+  框线正好从「目录结构」四个字的下沿穿过去。降到与开关同高（32dp）后控件顶边落在 16dp，
+  标签与控件之间留出干净的缝，按钮文字也回到与下拉框同一条中线上。
+- **表头首列不再写列名**：18dp 的「全选」勾选框占着 64dp 宽的首列，列名「移动」原来和它叠在一起，
+  字的左右两半从勾选框边上露出来。列名收进悬停提示，表头首列只留勾选框。
 - 浅色主题补 `surface_container_lowest`（`#ffffff`），结果表落到该档，窗口 / 卡片 / 表格三级底色分开。
 
 ### 内部
 
 - `qtheme.py`：新增 `COMPONENT_SHAPE`（组件 → 形状档位）、`STATE["ripple"]`、
   `METRICS` 的 `checkbox` / `scrollbar` / `scrollbar_hover` / `focus_ring` / `focus_offset` /
-  `switch_thumb_off` / `switch_track_border`；`_derived()` 只留仍在用的三个键。
+  `switch_thumb_off` / `switch_track_border`；`segmented` 从 40 收到 32（与开关同高，才塞得进标签外壳）；
+  `_derived()` 只留仍在用的三个键。
 - `m3widgets.py`：新增 `_M3Interactive`（七步自绘基类）、`RippleController` 单例、
   阴影位图缓存（`shadow_pixmap` / `paint_shadow` / `clear_shadow_cache`）、`M3Menu`（自绘面板 + 阴影）、
   `FocusRingOverlay`（表格焦点环）；`M3Switch` / `M3Chip` / `M3CheckBox` 改为自绘。
 - 焦点状态一律用显式 `_focused` / `_focus_index`，不再依赖 `hasFocus()`（离屏渲染下它恒为假）。
-- 测试：新增 `tests/test_layout.py`（选项行对齐、底色阶梯、滚动条、表头全选、应用栏），
+- 测试：新增 `tests/test_layout.py`（选项行对齐、标签外壳不留重叠、底色阶梯、滚动条、表头全选、应用栏），
   `tests/test_widgets.py` 补状态层叠加、涟漪、焦点环、阴影、分段自绘等用例；
   `tests/bench_render.py` 增加涟漪单帧与 FAB 复绘两项预算。
 

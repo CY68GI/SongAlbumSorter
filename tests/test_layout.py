@@ -17,8 +17,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import QEvent, QPoint, QRectF  # noqa: E402
-from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QRectF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from song_sorter import m3widgets, qgui, qtheme  # noqa: E402
@@ -99,6 +99,35 @@ class OptionRowAlignmentTest(unittest.TestCase):
         win.close()
 
 
+class LabeledShellTest(unittest.TestCase):
+    """M3Labeled 里控件不能顶到浮动标签的下沿。"""
+
+    def test_child_clears_the_floating_label(self) -> None:
+        win = _window()
+        metrics = QFontMetricsF(m3widgets.ui_font("body_small"))
+        # 标签块以框顶（FIELD_TOP+0.5）为中心，向下占半个行高
+        label_bottom = m3widgets.FIELD_TOP + 0.5 + metrics.height() / 2
+        for shell in (win.structure_block, win.lyrics_block):
+            child = shell.child
+            # 自绘控件把焦点环留在了矩形里，可见形状比矩形小一圈
+            if hasattr(child, "track_rect"):
+                shape = child.track_rect()
+            elif hasattr(child, "shape_rect"):
+                shape = child.shape_rect()
+            else:
+                shape = QRectF(child.rect())
+            top = child.mapTo(shell, shape.topLeft()).y()
+            self.assertGreaterEqual(top, label_bottom, child)
+        win.close()
+
+    def test_segmented_fits_under_the_label(self) -> None:
+        """56dp 外壳里标签占 16dp，分段按钮最多 32dp。"""
+        self.assertLessEqual(qtheme.METRICS["segmented"], 32)
+        win = _window()
+        self.assertEqual(win.structure_box.height(), qtheme.METRICS["segmented"])
+        win.close()
+
+
 class SurfaceLadderTest(unittest.TestCase):
     """窗口 < 卡片 < 表格，三级底色必须互不相同。"""
 
@@ -146,6 +175,33 @@ class SelectAllHeaderTest(unittest.TestCase):
         self.assertTrue(all(item.enabled for item in win.items))
         win._on_select_all(False)
         self.assertFalse(any(item.enabled for item in win.items))
+        win.close()
+
+    def test_select_all_cell_draws_no_column_name(self) -> None:
+        """首列表头格让给勾选框，模型不再给出列名。"""
+        win = _window()
+        model = win.table.model()
+        self.assertEqual(model.headerData(m3widgets.COL_SELECT, Qt.Horizontal, Qt.DisplayRole), "")
+        self.assertEqual(model.headerData(m3widgets.COL_NAME, Qt.Horizontal, Qt.DisplayRole), "文件名")
+        win.close()
+
+    def test_no_ink_around_the_header_box(self) -> None:
+        """勾选框左边不能有任何笔画——列名会压在框上。"""
+        win = _window()
+        header = win.table.horizontalHeader()
+        image = QImage(header.width(), header.height(), QImage.Format_ARGB32_Premultiplied)
+        image.fill(QColor("#ff00ff"))
+        painter = QPainter(image)
+        header.render(painter, QPoint(0, 0))
+        painter.end()
+        box = win.select_all.geometry()
+        ink = [
+            (x, y)
+            for x in range(box.left())
+            for y in range(header.height() - 1)  # 最后一行是下边框，不看
+            if image.pixelColor(x, y).lightnessF() < 0.5
+        ]
+        self.assertEqual(ink, [])
         win.close()
 
     def test_clicking_header_box_emits_once(self) -> None:

@@ -182,7 +182,7 @@ class ShapeAndMetricsTest(unittest.TestCase):
         self.assertEqual(m["bottom_app_bar"], 80)
         self.assertEqual(m["button"], 40)
         self.assertEqual(m["text_field"], 56)
-        self.assertEqual(m["segmented"], 40)
+        self.assertEqual(m["segmented"], 32)
         self.assertEqual(m["chip"], 32)
         self.assertEqual(m["fab"], 56)
         self.assertEqual(m["row"], 48)

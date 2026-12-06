@@ -220,7 +220,9 @@ METRICS = {
     "icon_button": 40,
     "touch_target": 48,
     "text_field": 56,
-    "segmented": 40,
+    # 套在 M3Labeled 里用：56dp 外壳里标签占顶上 16dp，控件只剩 32dp。
+    # 40dp 的分段按钮会顶到标签的下沿，字被框线压住。
+    "segmented": 32,
     "switch_width": 52,
     "switch_height": 32,
     "switch_thumb": 24,

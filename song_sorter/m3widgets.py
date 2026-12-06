@@ -1182,6 +1182,10 @@ class M3Labeled(QWidget):
     于是 56dp 的轮廓框与 40dp / 32dp 的控件顶边差出一级台阶。
     这里把标签画在与浮动标签同一条基线上（框顶 8.5dp），控件在剩下的
     48dp 内容带里垂直居中，与文本框、下拉框的输入区对齐。
+
+    标签占掉顶上 16dp（8.5dp 框顶加半个行高），所以放进来的控件不能高于
+    32dp：40dp 的控件居中后顶边落在 12dp，会把标签的下沿切掉一截。
+    需要更高的控件就别套这一层，改用 56dp 轮廓框。
     """
 
     def __init__(self, label: str, child: QWidget, parent: QWidget | None = None):
@@ -1824,7 +1828,7 @@ class _M3Segment(QPushButton, _M3Interactive):
 
 
 class M3SegmentedButton(QWidget):
-    """分段按钮：40dp 高、外全圆内直角，单选用 QButtonGroup。"""
+    """分段按钮：32dp 高、外全圆内直角，单选用 QButtonGroup。"""
 
     currentIndexChanged = Signal(int)
 
@@ -2889,7 +2893,8 @@ class TrackTable(QTableView):
         for column in range(len(COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
             self.setColumnWidth(column, self._column_width(column, 1000))
-        # 全选框在表头首列，与行首勾选框同轴；模型设置后再挂上去
+        # 全选框在表头首列，与行首勾选框同轴；模型设置后再挂上去。
+        # 首列不画列名，否则 18dp 的勾选框会压在字上（见 qgui.headerData）。
         self.select_all = M3CheckBox("")
         self.select_all.setFixedSize(self.SELECT_WIDTH, HEADER_HEIGHT)
         self.select_all.setAccessibleName("全选")
