@@ -31,6 +31,8 @@ if str(ROOT) not in sys.path:
 
 MEMORY_LIMIT_MB = 10.0
 FIRST_PAINT_LIMIT_MS = 300.0
+RIPPLE_FRAME_LIMIT_MS = 2.0
+SHADOW_FRAME_LIMIT_MS = 1.0
 
 
 # ---------------------------------------------------------------- 合成曲库
@@ -131,6 +133,7 @@ def main(argv: list[str]) -> int:
 
     os.environ.setdefault("QT_QPA_PLATFORM", args.platform)
 
+    from PySide6.QtCore import QPointF
     from PySide6.QtWidgets import QApplication
 
     from PySide6 import __version__ as qt_version
@@ -201,8 +204,43 @@ def main(argv: list[str]) -> int:
     increase = loaded_rss - idle_rss
     memory_ok = increase <= MEMORY_LIMIT_MB
     paint_ok = first_paint_ms <= FIRST_PAINT_LIMIT_MS
+    # 涟漪单帧：只重绘按钮自身（典型 140×40）
+    from song_sorter import m3widgets, qtheme
+
+    button = m3widgets.M3Button("执行移动", "filled")
+    button.adjustSize()
+    control = m3widgets.ripple()
+    control.start(button, QPointF(6, 6))
+    control.set_progress(0.5)
+    frames = 20
+    started = time.perf_counter()
+    for _ in range(frames):
+        button.repaint()
+        app.processEvents()
+    ripple_ms = (time.perf_counter() - started) * 1000 / frames
+    control.cancel()
+
+    # FAB 阴影复绘：一次位图 blit
+    fab = m3widgets.M3Fab("执行移动", icon="drive_file_move")
+    fab.adjustSize()
+    fab.set_palette(qtheme.palette(qtheme.THEME_LIGHT))
+    started = time.perf_counter()
+    for _ in range(frames):
+        fab.repaint()
+        app.processEvents()
+    shadow_ms = (time.perf_counter() - started) * 1000 / frames
+
+    print("-" * 66)
+    print(f"涟漪单帧重绘：               {ripple_ms:8.2f} ms（上限 {RIPPLE_FRAME_LIMIT_MS:.0f} ms）")
+    print(f"FAB 复绘（含阴影）：         {shadow_ms:8.2f} ms（上限 {SHADOW_FRAME_LIMIT_MS:.0f} ms）")
+    print("-" * 66)
+
+    ripple_ok = ripple_ms <= RIPPLE_FRAME_LIMIT_MS
+    shadow_ok = shadow_ms <= SHADOW_FRAME_LIMIT_MS
     print(f"内存 ≤ {MEMORY_LIMIT_MB:.0f} MB：{'通过' if memory_ok else '超标'}")
     print(f"首屏 ≤ {FIRST_PAINT_LIMIT_MS:.0f} ms：{'通过' if paint_ok else '超标'}")
+    print(f"涟漪单帧 ≤ {RIPPLE_FRAME_LIMIT_MS:.0f} ms：{'通过' if ripple_ok else '超标'}")
+    print(f"FAB 复绘 ≤ {SHADOW_FRAME_LIMIT_MS:.0f} ms：{'通过' if shadow_ok else '超标'}")
 
     win.close()
     if args.keep or args.dir:
@@ -210,7 +248,7 @@ def main(argv: list[str]) -> int:
     else:
         shutil.rmtree(base, ignore_errors=True)
 
-    return 0 if (memory_ok and paint_ok) else 1
+    return 0 if (memory_ok and paint_ok and ripple_ok and shadow_ok) else 1
 
 
 if __name__ == "__main__":

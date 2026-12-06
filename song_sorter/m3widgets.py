@@ -8,12 +8,16 @@
 
 from __future__ import annotations
 
+import math
 from string import Template
 
 from PySide6.QtCore import (
+    QEasingCurve,
     QEvent,
     QEventLoop,
+    QObject,
     QPoint,
+    QPointF,
     QRectF,
     QSize,
     Qt,
@@ -21,13 +25,25 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QFrame,
     QGraphicsDropShadowEffect,
     QGraphicsOpacityEffect,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -47,6 +63,7 @@ from . import qicons, qtheme
 COLUMNS = ("移动", "文件名", "歌手", "专辑", "目标文件夹", "说明")
 COL_SELECT, COL_NAME, COL_ARTIST, COL_ALBUM, COL_TARGET, COL_NOTE = range(6)
 ROW_HEIGHT = qtheme.METRICS["row"]
+HEADER_HEIGHT = 40
 
 
 # ---------------------------------------------------------------- 字体与颜色
@@ -68,36 +85,18 @@ def _state(base: str, overlay: str, alpha: float) -> str:
 
 
 def _derived(palette: dict[str, str]) -> dict[str, str]:
-    """把状态层复合色一次算好，交给 QSS 模板。"""
+    """QSS 模板还需要的复合色。
+
+    按钮族自绘后不再预烘焙状态层色（设计 D2），这里只剩菜单与标签用的
+    少量静态派生色；按钮、开关、勾选框的状态层在绘制时按 alpha 叠加。
+    """
     values = dict(palette)
     values.update(
         {
             "font_stack": qtheme.FONT_STACK,
             "hover_on_surface": _state(palette["surface"], palette["on_surface"], qtheme.STATE["hover"]),
-            "press_on_surface": _state(palette["surface"], palette["on_surface"], qtheme.STATE["pressed"]),
-            "hover_container": _state(
-                palette["surface_container_high"], palette["on_surface"], qtheme.STATE["hover"]
-            ),
-            "hover_container_highest": _state(
-                palette["surface_container_highest"], palette["on_surface"], qtheme.STATE["hover"]
-            ),
-            "primary_hover": _state(palette["primary"], palette["on_primary"], qtheme.STATE["hover"]),
-            "primary_press": _state(palette["primary"], palette["on_primary"], qtheme.STATE["pressed"]),
-            "primary_soft": _state(palette["surface"], palette["primary"], qtheme.STATE["hover"]),
-            "primary_softer": _state(palette["surface"], palette["primary"], 0.12),
-            "tonal_hover": _state(
-                palette["secondary_container"], palette["on_secondary_container"], qtheme.STATE["hover"]
-            ),
-            "outline_hover": _state(palette["outline"], palette["on_surface"], qtheme.STATE["hover"]),
-            "disabled_container": _state(
-                palette["surface"], palette["on_surface"], qtheme.STATE["disabled_container"]
-            ),
             "disabled_content": _state(
                 palette["on_surface"], palette["surface"], qtheme.STATE["disabled_content"]
-            ),
-            "focus_ring": palette["primary"],
-            "inverse_hover": _state(
-                palette["inverse_surface"], palette["inverse_on_surface"], qtheme.STATE["hover"]
             ),
         }
     )
@@ -136,165 +135,26 @@ QSS_TEMPLATE = Template(
         border-radius: 12px;
     }
 
-    /* ---------- 按钮五型 ---------- */
-    QPushButton {
-        background: $surface_container_high;
-        color: $on_surface;
-        border: 1px solid $outline_variant;
-        border-radius: 20px;
-        padding: 0 20px;
-        /* Qt 的 min-height 不含边框，40dp 外高 = 38 + 2×1px 描边 */
-        min-height: 38px;
-        max-height: 38px;
-        font-size: $label_size;
-        font-weight: 500;
-    }
-    QPushButton:hover { background: $hover_container; }
-    QPushButton:pressed { background: $hover_container_highest; }
-    QPushButton:disabled { color: $disabled_content; background: $disabled_container; border-color: transparent; }
-
-    QPushButton[variant="filled"] {
-        background: $primary;
-        color: $on_primary;
-        border: none;
-        min-height: 40px;
-        max-height: 40px;
-        font-weight: 500;
-    }
-    QPushButton[variant="filled"]:hover { background: $primary_hover; }
-    QPushButton[variant="filled"]:pressed { background: $primary_press; }
-    QPushButton[variant="filled"]:disabled { background: $disabled_container; color: $disabled_content; }
-
-    QPushButton[variant="tonal"] {
-        background: $secondary_container;
-        color: $on_secondary_container;
-        border: none;
-        min-height: 40px;
-        max-height: 40px;
-    }
-    QPushButton[variant="tonal"]:hover { background: $tonal_hover; }
-    QPushButton[variant="tonal"]:disabled { background: $disabled_container; color: $disabled_content; }
-
-    QPushButton[variant="outlined"] {
-        background: transparent;
-        color: $primary;
-        border: 1px solid $outline;
-    }
-    QPushButton[variant="outlined"]:hover { background: $primary_soft; border-color: $primary; }
-    QPushButton[variant="outlined"]:disabled { color: $disabled_content; border-color: $outline_variant; background: transparent; }
-
-    QPushButton[variant="text"] {
-        background: transparent;
-        color: $primary;
-        border: none;
-        min-height: 40px;
-        max-height: 40px;
-        padding: 0 12px;
-    }
-    QPushButton[variant="text"]:hover { background: $primary_soft; }
-    QPushButton[variant="text"]:pressed { background: $primary_softer; }
-    QPushButton[variant="text"]:disabled { color: $disabled_content; background: transparent; }
-    QPushButton[variant="filled"]:focus {
-        border: 2px solid $on_primary;
-        min-height: 36px;
-        max-height: 36px;
-    }
-    QPushButton[variant="text"]:focus {
-        border: 2px solid $primary;
-        min-height: 36px;
-        max-height: 36px;
-    }
-    QPushButton[variant="filled"][danger="true"] { background: $error; color: $on_error; border: none; }
-    QPushButton[variant="filled"][danger="true"]:hover,
-    QPushButton[variant="filled"][danger="true"]:focus {
-        background: $on_error;
-        color: $error;
-        border: 1px solid $error;
-        min-height: 38px;
-        max-height: 38px;
-    }
-
-    QPushButton[variant="icon"] {
+    /* ---------- 按钮 ---------- */
+    /* 按钮族（含分段、FAB、图标按钮）全部由 paintEvent 自绘（设计 D1），
+       QSS 里不再有 QPushButton 的外观规则；只保留不会出现交互叠层的下拉按钮外壳。 */
+    QPushButton#m3Select {
         background: transparent;
         border: none;
-        border-radius: 20px;
+        border-radius: 4px;
         padding: 0;
-        min-width: 40px;
-        max-width: 40px;
-        min-height: 40px;
-        max-height: 40px;
     }
-    QPushButton[variant="icon"]:hover { background: $hover_on_surface; }
-    QPushButton[variant="icon"]:pressed { background: $press_on_surface; }
-    QPushButton[variant="icon"]:checked { background: $primary_softer; }
-    QPushButton[variant="icon"][inverse="true"] { color: $inverse_on_surface; }
-    QPushButton[variant="icon"][inverse="true"]:hover { background: $inverse_hover; }
-    QPushButton[variant="icon"]:focus {
-        border: 2px solid $primary;
-        min-height: 36px;
-        max-height: 36px;
-    }
-
-    /* ---------- 分段按钮 ---------- */
-    QPushButton[segment] {
-        background: transparent;
-        color: $primary;
-        border: 1px solid $outline;
-        border-radius: 0;
-        padding: 0 18px;
-        min-height: 40px;
-        max-height: 40px;
-    }
-    QPushButton[segment="first"] {
-        border-top-left-radius: 20px;
-        border-bottom-left-radius: 20px;
-    }
-    QPushButton[segment="last"] {
-        border-top-right-radius: 20px;
-        border-bottom-right-radius: 20px;
-    }
-    QPushButton[segment="only"] {
-        border-radius: 20px;
-    }
-    QPushButton[segment]:hover { background: $primary_soft; }
-    QPushButton[segment]:checked {
-        background: $secondary_container;
-        color: $on_secondary_container;
-        border-color: transparent;
-    }
-    QPushButton[segment]:disabled { color: $disabled_content; border-color: $outline_variant; }
-    QPushButton[segment][ring="true"] { border-color: $primary; }
-
-    /* ---------- 扩展 FAB ---------- */
-    QPushButton#m3Fab {
-        background: $primary;
-        color: $on_primary;
-        border: none;
-        border-radius: 16px;
-        padding: 0 20px;
-        min-height: 56px;
-        max-height: 56px;
-        font-size: $label_size;
-        font-weight: 500;
-    }
-    QPushButton#m3Fab:hover { background: $primary_hover; }
-    QPushButton#m3Fab:pressed { background: $primary_press; }
-    QPushButton#m3Fab:disabled { background: $disabled_container; color: $disabled_content; }
 
     /* ---------- 芯片 ---------- */
     QLabel#m3Chip {
-        background: $surface_container_high;
+        background: transparent;
         color: $on_surface_variant;
-        border: 1px solid $outline_variant;
-        border-radius: 16px;
         padding: 0 12px;
         font-size: $label_size;
     }
     QLabel#m3ChipAccent {
-        background: $secondary_container;
+        background: transparent;
         color: $on_secondary_container;
-        border: none;
-        border-radius: 16px;
         padding: 0 12px;
         font-size: $label_size;
     }
@@ -314,13 +174,6 @@ QSS_TEMPLATE = Template(
         border-radius: 4px;
         padding: 0 8px;
     }
-    QPushButton#m3Select {
-        background: transparent;
-        border: none;
-        border-radius: 4px;
-        padding: 0;
-    }
-
     /* ---------- 菜单 ---------- */
     QMenu {
         background: $surface_container;
@@ -340,16 +193,17 @@ QSS_TEMPLATE = Template(
     QMenu::separator { height: 1px; background: $outline_variant; margin: 6px 8px; }
 
     /* ---------- 数据表 ---------- */
+    /* 表格的焦点指示由 TrackTable 自绘（设计 D5）：QSS 边框会挤掉视口宽度，
+       所以这里不占位，border 归零。 */
     QTableView {
         background: transparent;
-        border: 2px solid transparent;
+        border: none;
         border-radius: 12px;
         gridline-color: transparent;
         color: $on_surface;
         selection-background-color: transparent;
         selection-color: $on_surface;
     }
-    QTableView:focus { border-color: $primary; }
     QTableView::item { border: none; padding: 0; }
     QHeaderView { background: transparent; }
     QHeaderView::section {
@@ -365,6 +219,7 @@ QSS_TEMPLATE = Template(
     QTableCornerButton::section { background: transparent; border: none; }
 
     /* ---------- 滚动条 ---------- */
+    /* 滚动条：轨道不画，滑块常态 4dp、悬停 8dp（M3 窄条） */
     QScrollBar:vertical {
         background: transparent;
         width: 12px;
@@ -372,19 +227,28 @@ QSS_TEMPLATE = Template(
     }
     QScrollBar::handle:vertical {
         background: $outline_variant;
-        border-radius: 6px;
+        border-radius: 2px;
         min-height: 40px;
+        margin: 4px;
+    }
+    QScrollBar::handle:vertical:hover {
+        background: $outline;
+        border-radius: 4px;
         margin: 2px;
     }
-    QScrollBar::handle:vertical:hover { background: $outline; }
     QScrollBar:horizontal {
         background: transparent;
         height: 12px;
     }
     QScrollBar::handle:horizontal {
         background: $outline_variant;
-        border-radius: 6px;
+        border-radius: 2px;
         min-width: 40px;
+        margin: 4px;
+    }
+    QScrollBar::handle:horizontal:hover {
+        background: $outline;
+        border-radius: 4px;
         margin: 2px;
     }
     QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
@@ -400,7 +264,9 @@ QSS_TEMPLATE = Template(
     QLabel#errorText { color: $error; }
 
     /* ---------- 外壳 ---------- */
+    /* 应用栏平时与窗口同色，内容滚动后升到 surface_container */
     QFrame#m3AppBar { background: $surface; border: none; }
+    QFrame#m3AppBar[scrolled="true"] { background: $surface_container; }
     QFrame#m3BottomBar { background: $surface_container; border: none; }
     QLabel#m3Stats { color: $on_surface_variant; font-size: $body_small_size; }
     QScrollArea#m3TopScroll { background: transparent; border: none; }
@@ -477,11 +343,575 @@ class M3Card(QFrame):
         self.body.setSpacing(gap)
 
 
+# ---------------------------------------------------------------- 涟漪
+
+
+class RippleController(QObject):
+    """全窗口唯一的涟漪调度器（设计 D3）。
+
+    一个 ``QVariantAnimation`` 从 0 走到 1，每帧只 ``update()`` 目标控件，
+    半径插值到"落点至最远角"，alpha 从 ``STATE["ripple"]`` 线性降到 0。
+    新涟漪直接替换旧的，不排队。
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._widget = None
+        self._animation: QVariantAnimation | None = None
+
+    # ---------- 接口 ----------
+
+    def start(self, widget, origin: QPointF) -> None:
+        self.cancel()
+        self._widget = widget
+        widget._ripple_origin = QPointF(origin)
+        widget._ripple_progress = 0.0
+        widget.update()
+
+        animation = QVariantAnimation(self)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setDuration(qtheme.DURATION["extra_long"])
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        animation.valueChanged.connect(self._on_step)
+        animation.finished.connect(self._on_finished)
+        self._animation = animation
+        animation.start()
+
+    def cancel(self) -> None:
+        if self._animation is not None:
+            self._animation.stop()
+            self._animation = None
+        if self._widget is not None:
+            self._widget._ripple_origin = None
+            self._widget._ripple_progress = 0.0
+            self._widget.update()
+            self._widget = None
+
+    def set_progress(self, value: float) -> None:
+        """离屏测试用：直接置进度，不依赖定时器。"""
+        if self._widget is None:
+            return
+        self._widget._ripple_progress = max(0.0, min(1.0, float(value)))
+        self._widget.update()
+
+    def widget(self):
+        return self._widget
+
+    def is_running(self) -> bool:
+        return self._widget is not None and 0.0 < self._widget._ripple_progress < 1.0
+
+    # ---------- 内部 ----------
+
+    def _on_step(self, value) -> None:
+        if self._widget is not None:
+            self._widget._ripple_progress = float(value)
+            self._widget.update()
+
+    def _on_finished(self) -> None:
+        widget, self._widget = self._widget, None
+        self._animation = None
+        if widget is not None:
+            widget._ripple_origin = None
+            widget._ripple_progress = 0.0
+            widget.update()
+
+
+_RIPPLE: RippleController | None = None
+
+
+def ripple_controller() -> RippleController:
+    """全局唯一实例；第一次用时创建（需要已有 QApplication）。"""
+    global _RIPPLE
+    if _RIPPLE is None:
+        _RIPPLE = RippleController()
+    return _RIPPLE
+
+
+def set_ripple(widget, origin: QPointF) -> None:
+    ripple_controller().start(widget, origin)
+
+
+def ripple() -> RippleController:
+    """短名字，给测试与调用点用。"""
+    return ripple_controller()
+
+
 # ---------------------------------------------------------------- 按钮
 
+# 各变体的静态外观：容器底色 / 内容色 / 状态层颜色 / 描边 / 左右内边距。
+# 键就是 variant 名，QSS 不再参与按钮外观（设计 D1）。
+_BUTTON_SPECS = {
+    "filled": {
+        "container": "primary",
+        "content": "on_primary",
+        "overlay": "on_primary",
+        "border": None,
+        "padding": 20,
+    },
+    "tonal": {
+        "container": "secondary_container",
+        "content": "on_secondary_container",
+        "overlay": "on_secondary_container",
+        "border": None,
+        "padding": 20,
+    },
+    "outlined": {
+        "container": None,
+        "content": "primary",
+        "overlay": "primary",
+        "border": "outline",
+        "padding": 20,
+    },
+    "text": {
+        "container": None,
+        "content": "primary",
+        "overlay": "primary",
+        "border": None,
+        "padding": 12,
+    },
+    "icon": {
+        "container": None,
+        "content": "on_surface_variant",
+        "overlay": "on_surface",
+        "border": None,
+        "padding": 0,
+    },
+    "segment": {
+        "container": None,
+        "content": "on_surface",
+        "overlay": "on_surface",
+        "border": "outline",
+        "padding": 18,
+    },
+    "fab": {
+        "container": "primary",
+        "content": "on_primary",
+        "overlay": "on_primary",
+        "border": None,
+        "padding": 20,
+    },
+}
 
-class M3Button(QPushButton):
-    """五型按钮：filled / tonal / outlined / text / icon。全部 40dp 高、全圆。"""
+#: FAB 是界面里唯一带 elevation 的按钮（设计 D7 / 阴影政策）
+FAB_ELEVATION = 3
+#: 应用内弹出菜单的 elevation
+MENU_ELEVATION = 2
+
+BUTTON_ICON_SIZE = 18
+FAB_ICON_SIZE = 20
+ICON_GAP = 8
+#: 焦点环占控件外侧 5dp（3dp 环 + 2dp 偏移）。Qt 把 paintEvent 裁在控件矩形内，
+#: 所以要真把环画在外面，就必须在几何里先把这条带留出来（设计 D5）。
+FOCUS_INSET = qtheme.METRICS["focus_ring"] + qtheme.METRICS["focus_offset"]
+
+
+# ---------------------------------------------------------------- 阴影
+
+#: 阴影位图缓存：键 = (宽, 高, 圆角, 层级, 主题名, devicePixelRatio)。
+#: FAB 会因为涟漪与主题淡入反复重绘，每帧跑一次高斯模糊会明显掉帧（设计 D7）。
+_SHADOWS: dict[tuple, QPixmap] = {}
+SHADOW_BLUR = {2: 12, 3: 18}
+SHADOW_OFFSET = {2: 3, 3: 5}
+#: 阴影浓度：浅色主题靠黑色半透明，深色主题要更重才看得出层次。
+# 深色底上阴影靠"比底更黑"表达，浓度要压住：实测 0.38 会在 FAB 下方留一块 20px 黑带
+SHADOW_ALPHA = {"light": {2: 0.13, 3: 0.17}, "dark": {2: 0.16, 3: 0.20}}
+
+
+def clear_shadow_cache() -> None:
+    _SHADOWS.clear()
+
+
+def shadow_margin(level: int) -> int:
+    """阴影位图向外多画多少像素（模糊半径 + 垂直偏移）。"""
+    return SHADOW_BLUR.get(level, 16) + SHADOW_OFFSET.get(level, 3) + 2
+
+
+def shadow_alpha(level: int, theme_name: str) -> float:
+    return SHADOW_ALPHA.get(theme_name, SHADOW_ALPHA["light"]).get(level, 0.2)
+
+
+def shadow_pixmap(
+    width: int,
+    height: int,
+    radius: int,
+    level: int,
+    palette: dict[str, str],
+    theme_name: str,
+    dpr: float = 1.0,
+) -> QPixmap:
+    """预渲染一块圆角阴影，之后每帧只做一次 blit。
+
+    只保留形状**外面**的那部分阴影：形状底下反正会被控件自己盖住，
+    这样位图里就不会带着一块实心色，换主题也不会残留旧色。
+    """
+    key = (int(width), int(height), int(radius), int(level), theme_name, round(float(dpr), 3))
+    cached = _SHADOWS.get(key)
+    if cached is not None:
+        return cached
+
+    margin = shadow_margin(level)
+    ratio = float(dpr) or 1.0
+    body_w = max(1, int(round(width * ratio)))
+    body_h = max(1, int(round(height * ratio)))
+    pad = int(round(margin * ratio))
+    blur = SHADOW_BLUR.get(level, 16) * ratio
+    corner = radius * ratio
+    total_w = body_w + 2 * pad
+    total_h = body_h + 2 * pad
+
+    # 降采样画一遍再平滑放大，等价于一次高斯模糊，但比 QGraphicsDropShadowEffect
+    # 快两个数量级（冷启动 2.7 ms → 0.2 ms），首帧预算很紧。
+    shrink = max(2, int(round(blur / 2)))
+    small_w = max(4, total_w // shrink)
+    small_h = max(4, total_h // shrink)
+    small = QImage(small_w, small_h, QImage.Format_ARGB32_Premultiplied)
+    small.fill(Qt.transparent)
+    pen = QPainter(small)
+    pen.setRenderHint(QPainter.Antialiasing, True)
+    pen.setPen(Qt.NoPen)
+    pen.setBrush(QColor(palette["shadow"]))
+    pen.drawRoundedRect(
+        QRectF(
+            pad / shrink,
+            pad / shrink,
+            body_w / shrink,
+            body_h / shrink,
+        ),
+        corner / shrink,
+        corner / shrink,
+    )
+    pen.end()
+
+    image = small.scaled(
+        total_w, total_h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation
+    ).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    # 挖掉形状本身：只留外圈投影，换主题不会残留旧底色
+    painter.setCompositionMode(QPainter.CompositionMode_Clear)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(Qt.black)
+    painter.drawRoundedRect(QRectF(pad, pad, body_w, body_h), corner, corner)
+    # 统一乘浓度（DestinationIn：目标 alpha ×= 源 alpha）
+    painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    tint = QColor(palette["shadow"])
+    tint.setAlphaF(shadow_alpha(level, theme_name))
+    painter.fillRect(QRectF(0, 0, total_w, total_h), tint)
+    painter.end()
+
+    canvas = QPixmap.fromImage(image)
+    canvas.setDevicePixelRatio(ratio)
+    _SHADOWS[key] = canvas
+    return canvas
+
+
+class M3Menu(QMenu):
+    """应用内弹出菜单：12dp 圆角、elevation 2 的预渲染阴影（设计 D7）。
+
+    菜单是顶层窗口，``QGraphicsDropShadowEffect`` 挂在透明窗口上会留硬边，
+    所以自己画面板：先 blit 预渲染阴影，再铺底色与 1dp 描边，最后交给
+    ``QMenu`` 画菜单项。
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self.setWindowFlag(Qt.FramelessWindowHint, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._sync_padding()
+
+    # ---------- 接口 ----------
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        self.update()
+
+    def theme_name(self) -> str:
+        for name, candidate in qtheme.PALETTES.items():
+            if candidate is self._palette:
+                return name
+        return qtheme.THEME_LIGHT
+
+    def panel_rect(self) -> QRectF:
+        margin = float(shadow_margin(MENU_ELEVATION))
+        return QRectF(self.rect()).adjusted(margin, margin, -margin, -margin)
+
+    def panel_radius(self) -> float:
+        return float(qtheme.radius(qtheme.COMPONENT_SHAPE["menu"], int(self.panel_rect().height())))
+
+    # ---------- 内部 ----------
+
+    def _sync_padding(self) -> None:
+        # 内边距里含阴影留白，否则菜单项会画到阴影带上
+        margin = shadow_margin(MENU_ELEVATION)
+        self.setStyleSheet(
+            "QMenu { background: transparent; border: none; padding: %dpx; }"
+            % (8 + margin)
+        )
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        panel = self.panel_rect()
+        radius = self.panel_radius()
+        paint_shadow(
+            painter,
+            panel,
+            int(radius),
+            MENU_ELEVATION,
+            self._palette,
+            self.theme_name(),
+            self.devicePixelRatioF(),
+        )
+        path = QPainterPath()
+        path.addRoundedRect(panel, radius, radius)
+        painter.fillPath(path, QColor(self._palette["surface_container"]))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self._palette["outline_variant"]), 1))
+        painter.drawPath(path)
+        painter.end()
+        super().paintEvent(event)
+
+
+def paint_shadow(
+    painter: QPainter,
+    rect: QRectF,
+    radius: int,
+    level: int,
+    palette: dict[str, str],
+    theme_name: str,
+    dpr: float = 1.0,
+) -> None:
+    """在 rect 外圈铺一层预渲染阴影（不改变 rect 的内容）。"""
+    if level <= 0:
+        return
+    margin = shadow_margin(level)
+    pixmap = shadow_pixmap(
+        int(round(rect.width())),
+        int(round(rect.height())),
+        radius,
+        level,
+        palette,
+        theme_name,
+        dpr,
+    )
+    painter.drawPixmap(QPointF(rect.left() - margin, rect.top() - margin), pixmap)
+
+
+class _M3Interactive:
+    """自绘控件共用的绘制流程（设计 D1 的七步顺序）。
+
+    形状 → 裁切 → 底色 → 逐层状态层 → 涟漪 → 解除裁切后描边 → 内容 → 焦点环。
+    状态层用 alpha 叠色（设计 D2），所以与底色无关、可多层同时成立。
+    """
+
+    def _init_interaction(self) -> None:
+        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._hover = False
+        self._pressed = False
+        self._focused = False
+        self._ripple_origin: QPointF | None = None
+        self._ripple_progress = 0.0
+
+    # ---------- 外观参数（子类按需覆写） ----------
+
+    def spec(self) -> dict:
+        return _BUTTON_SPECS["text"]
+
+    def focus_inset(self) -> float:
+        """形状到控件边缘的距离，即焦点环可用的那条带。"""
+        return float(FOCUS_INSET)
+
+    def shadow_level(self) -> int:
+        """需要预渲染阴影时返回 elevation 层级，0 表示不画（设计 D7）。"""
+        return 0
+
+    def shadow_inset(self) -> float:
+        level = self.shadow_level()
+        return float(shadow_margin(level)) if level else 0.0
+
+    def chrome_inset(self) -> float:
+        """形状之外预留的总宽度：焦点环 + 阴影。"""
+        return self.focus_inset() + self.shadow_inset()
+
+    def shape_rect(self) -> QRectF:
+        inset = self.chrome_inset()
+        return QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
+
+    def body_rect(self) -> QRectF:
+        """可见按钮矩形（= 形状矩形）。控件本身比它每边大 `focus_inset()`。"""
+        return self.shape_rect()
+
+    def shape_radius(self, rect: QRectF) -> float:
+        return qtheme.radius(qtheme.COMPONENT_SHAPE["button"], int(rect.height()))
+
+    def shape_path(self, rect: QRectF | None = None) -> QPainterPath:
+        box = self.shape_rect() if rect is None else rect
+        radius = self.shape_radius(box)
+        path = QPainterPath()
+        path.addRoundedRect(box, radius, radius)
+        return path
+
+    def ripple_role(self) -> str:
+        """涟漪颜色与状态层同源：填充按钮上是内容色，文字按钮上是主色。"""
+        return self.spec()["overlay"]
+
+    def state_layers(self) -> list[tuple[str, float]]:
+        """按激活顺序返回 (颜色角色, 比例)；多个状态可同时成立。"""
+        overlay = self.spec()["overlay"]
+        layers: list[tuple[str, float]] = []
+        if self._hover:
+            layers.append((overlay, qtheme.STATE["hover"]))
+        if self._focused:
+            layers.append((overlay, qtheme.STATE["focus"]))
+        if self._pressed:
+            layers.append((overlay, qtheme.STATE["pressed"]))
+        return layers
+
+    # ---------- 颜色 ----------
+
+    def content_color(self) -> str:
+        role = self.spec()["content"]
+        if self.isEnabled():
+            return self._palette[role]
+        return _state(self._palette[role], self._palette["surface"], qtheme.STATE["disabled_content"])
+
+    def container_color(self) -> str | None:
+        role = self.spec()["container"]
+        if role is None:
+            return None
+        if self.isEnabled():
+            return self._palette[role]
+        return _state(self._palette["surface"], self._palette["on_surface"], qtheme.STATE["disabled_container"])
+
+    def border_color(self) -> str | None:
+        role = self.spec()["border"]
+        if role is None:
+            return None
+        if self.isEnabled():
+            return self._palette[role]
+        return self._palette["outline_variant"]
+
+    def focus_ring_color(self) -> str:
+        """主色填充上画主色环看不见，改用其内容色（与 M3 的对比做法一致）。"""
+        container = self.spec()["container"]
+        return self._palette["on_primary"] if container == "primary" else self._palette["primary"]
+
+    # ---------- 绘制 ----------
+
+    def paint_surface(self, painter: QPainter) -> QRectF:
+        """画容器、状态层、涟漪与描边；返回形状矩形供内容排版。"""
+        rect = self.shape_rect()
+        path = self.shape_path(rect)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        # 2 裁切到形状，3 填容器底色
+        painter.setClipPath(path)
+        container = self.container_color()
+        if container is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(container))
+            painter.drawPath(path)
+
+        # 4 状态层逐层叠加（SourceOver）
+        for role, alpha in self.state_layers():
+            overlay = QColor(self._palette[role])
+            overlay.setAlphaF(alpha)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(overlay)
+            painter.drawPath(path)
+
+        # 5 涟漪仍在裁切内
+        self.paint_ripple(painter, path, rect)
+        painter.setClipping(False)
+
+        # 6 解除裁切后描边，内缩 0.5dp 让 1dp 线落在形状内
+        border = self.border_color()
+        if border is not None:
+            inner = rect.adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(border), 1.0))
+            painter.drawPath(self.shape_path(inner))
+        painter.restore()
+        return rect
+
+    def paint_ripple(self, painter: QPainter, path: QPainterPath, rect: QRectF) -> None:
+        """涟漪：从落点扩散到最远角，alpha 由 0.12 线性降到 0。"""
+        if self._ripple_origin is None or self._ripple_progress <= 0.0:
+            return
+        origin = self._ripple_origin
+        farthest = max(
+            math.hypot(x - origin.x(), y - origin.y())
+            for x in (rect.left(), rect.right())
+            for y in (rect.top(), rect.bottom())
+        )
+        alpha = qtheme.STATE["ripple"] * (1.0 - self._ripple_progress)
+        if alpha <= 0.0:
+            return
+        painter.save()
+        painter.setClipPath(path, Qt.IntersectClip)
+        painter.setPen(Qt.NoPen)
+        overlay = QColor(self._palette[self.ripple_role()])
+        overlay.setAlphaF(alpha)
+        painter.setBrush(overlay)
+        painter.drawEllipse(origin, farthest * self._ripple_progress, farthest * self._ripple_progress)
+        painter.restore()
+
+    def paint_focus_ring(self, painter: QPainter, rect: QRectF) -> None:
+        """3dp 环画在形状外侧的预留带里，与形状边缘隔 2dp（设计 D5）。"""
+        width = float(qtheme.METRICS["focus_ring"])
+        offset = float(qtheme.METRICS["focus_offset"])
+        grow = offset + width / 2
+        box = rect.adjusted(-grow, -grow, grow, grow)
+        radius = self.shape_radius(rect) + grow
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self.focus_ring_color()), width))
+        painter.drawRoundedRect(box, radius, radius)
+        painter.restore()
+
+    # ---------- 交互 ----------
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._focused = True
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self._focused = False
+        self.update()
+        super().focusOutEvent(event)
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        self.update()
+
+    def theme_name(self) -> str:
+        for name, candidate in qtheme.PALETTES.items():
+            if candidate is self._palette:
+                return name
+        for name, candidate in qtheme.PALETTES.items():
+            if candidate.get("surface") == self._palette.get("surface"):
+                return name
+        return qtheme.THEME_LIGHT
+
+
+class M3Button(QPushButton, _M3Interactive):
+    """五型按钮：filled / tonal / outlined / text / icon。全部 40dp 高、全圆、自绘。"""
 
     def __init__(
         self,
@@ -491,34 +921,130 @@ class M3Button(QPushButton):
         parent: QWidget | None = None,
     ):
         super().__init__(text, parent)
+        self._init_interaction()
         self.variant = variant
         self.icon_name = icon
         self.setProperty("variant", variant)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(qtheme.METRICS["button"])
+        self.setFixedHeight(qtheme.METRICS["button"] + 2 * FOCUS_INSET)
         if variant == "icon":
-            self.setFixedSize(qtheme.METRICS["icon_button"], qtheme.METRICS["icon_button"])
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+            side = qtheme.METRICS["icon_button"] + 2 * FOCUS_INSET
+            self.setFixedSize(side, side)
         self._icon_color_role = "on_primary" if variant == "filled" else (
             "on_secondary_container" if variant == "tonal" else "primary"
         )
         self.refresh_icon()
 
+    # ---------- 外观 ----------
+
+    def spec(self) -> dict:
+        spec = _BUTTON_SPECS.get(self.variant, _BUTTON_SPECS["filled"])
+        if self.variant == "filled" and self.property("danger") == "true":
+            spec = dict(spec, container="error", content="on_error", overlay="on_error")
+        if self.variant == "icon":
+            spec = dict(spec, content=self._icon_color_role)
+        return spec
+
+    def icon_size(self) -> int:
+        return BUTTON_ICON_SIZE
+
+    def content_size(self) -> QSize:
+        spec = self.spec()
+        metrics = QFontMetricsF(ui_font("label_large"))
+        width = metrics.horizontalAdvance(self.text())
+        if self.icon_name:
+            width += self.icon_size() + ICON_GAP
+        return QSize(
+            int(math.ceil(width)) + spec["padding"] * 2 + 2 * FOCUS_INSET,
+            qtheme.METRICS["button"] + 2 * FOCUS_INSET,
+        )
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.content_size()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.content_size()
+
     def set_palette(self, palette: dict[str, str]) -> None:
-        self._palette = palette
+        _M3Interactive.set_palette(self, palette)
         self.refresh_icon()
-        self.update()
 
     def set_icon(self, name: str | None) -> None:
         self.icon_name = name
         self.refresh_icon()
+        self.updateGeometry()
+        self.update()
 
     def refresh_icon(self) -> None:
         if not self.icon_name:
             self.setIcon(QIcon())
             return
-        color = self._palette.get(self._icon_color_role, self._palette["primary"])
-        self.setIcon(qicons.icon(self.icon_name, 18, color))
+        self.setIcon(qicons.icon(self.icon_name, self.icon_size(), self.content_color()))
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.EnabledChange, QEvent.StyleChange):
+            self.refresh_icon()
+
+    # ---------- 绘制 ----------
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        rect = self.paint_surface(painter)
+        self.paint_content(painter, rect)
+        if self._focused:
+            self.paint_focus_ring(painter, rect)
+        painter.end()
+
+    def paint_content(self, painter: QPainter, rect: QRectF) -> None:
+        font = ui_font("label_large")
+        painter.setFont(font)
+        painter.setPen(QColor(self.content_color()))
+        metrics = QFontMetricsF(font)
+        text = self.text()
+        text_width = metrics.horizontalAdvance(text)
+        icon = self.icon_name
+        total = text_width + ((self.icon_size() + ICON_GAP) if icon else 0)
+        left = rect.center().x() - total / 2
+        if icon:
+            side = float(self.icon_size())
+            box = QRectF(left, rect.center().y() - side / 2, side, side)
+            qicons.paint(painter, icon, box, self.content_color())
+            left += side + ICON_GAP
+        if text:
+            painter.drawText(
+                QRectF(left, rect.top(), text_width + 1, rect.height()),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                text,
+            )
+
+    # ---------- 交互 ----------
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.isEnabled():
+            self._pressed = True
+            self.start_ripple(event.position())
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._pressed = False
+            self.update()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter) and self.isEnabled():
+            self.start_ripple(None)
+        super().keyPressEvent(event)
+
+    def start_ripple(self, origin: QPointF | None) -> None:
+        """键盘激活与鼠标落点都从这里进来；禁用态直接忽略。"""
+        if not self.isEnabled():
+            return
+        rect = self.shape_rect()
+        point = QPointF(rect.center()) if origin is None else QPointF(origin)
+        set_ripple(self, point)
 
 
 class M3IconButton(M3Button):
@@ -530,66 +1056,215 @@ class M3IconButton(M3Button):
         self.setAccessibleName(tooltip)
         self._icon_color_role = "on_surface_variant"
 
-    def set_palette(self, palette: dict[str, str]) -> None:
-        super().set_palette(palette)
-        self.refresh_icon()
-
-    def set_icon(self, name: str | None) -> None:
-        super().set_icon(name)
-        self.refresh_icon()
-
     def set_icon_color_role(self, role: str) -> None:
         self._icon_color_role = role
         self.refresh_icon()
+        self.update()
 
     def set_tooltip(self, text: str) -> None:
         self.setToolTip(text)
         self.setAccessibleName(text)
 
+    def paint_content(self, painter: QPainter, rect: QRectF) -> None:
+        if not self.icon_name:
+            return
+        side = float(self.icon_size())
+        box = QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side)
+        qicons.paint(painter, self.icon_name, box, self.content_color())
 
-class M3Fab(QPushButton):
+
+class M3Fab(QPushButton, _M3Interactive):
     """扩展 FAB：56dp 高、16dp 圆角、图标 + 文字，是窗口里唯一的最高强调。"""
 
     def __init__(self, text: str, icon: str = "arrow_downward", parent: QWidget | None = None):
         super().__init__(text, parent)
+        self._init_interaction()
         self.setObjectName("m3Fab")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(qtheme.METRICS["fab"])
-        self.setMinimumWidth(140)
+        chrome = FOCUS_INSET + shadow_margin(FAB_ELEVATION)
+        self.setFixedHeight(qtheme.METRICS["fab"] + 2 * chrome)
+        self.setMinimumWidth(140 + 2 * chrome)
         self.icon_name = icon
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
-        self._icon_mode = "custom"
         self.refresh_icon()
 
-    def set_palette(self, palette: dict[str, str]) -> None:
-        self._palette = palette
-        self.refresh_icon()
+    def spec(self) -> dict:
+        return _BUTTON_SPECS["fab"]
+
+    def shadow_level(self) -> int:
+        return FAB_ELEVATION
+
+    def shape_radius(self, rect: QRectF) -> float:
+        return float(qtheme.radius(qtheme.COMPONENT_SHAPE["fab"], int(rect.height())))
+
+    def icon_size(self) -> int:
+        return FAB_ICON_SIZE
+
+    def content_size(self) -> QSize:
+        metrics = QFontMetricsF(ui_font("label_large"))
+        width = metrics.horizontalAdvance(self.text())
+        if self.icon_name:
+            width += FAB_ICON_SIZE + ICON_GAP
+        chrome = FOCUS_INSET + shadow_margin(FAB_ELEVATION)
+        return QSize(int(math.ceil(width)) + 40 + 2 * chrome, qtheme.METRICS["fab"] + 2 * chrome)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.content_size()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        chrome = FOCUS_INSET + shadow_margin(FAB_ELEVATION)
+        return QSize(140 + 2 * chrome, qtheme.METRICS["fab"] + 2 * chrome)
 
     def set_busy(self, busy: bool) -> None:
         self.setEnabled(not busy)
 
+    def set_palette(self, palette: dict[str, str]) -> None:
+        _M3Interactive.set_palette(self, palette)
+        self.refresh_icon()
+
     def refresh_icon(self) -> None:
-        color = self._palette["on_primary"]
-        disabled = _state(color, self._palette["surface"], qtheme.STATE["disabled_content"])
-        icon = qicons.icon(self.icon_name, 20, color)
-        self.setIcon(icon)
-        self.setIconSize(QSize(20, 20))
-        self._disabled_icon = qicons.icon(self.icon_name, 20, disabled)
+        self.setIcon(qicons.icon(self.icon_name, FAB_ICON_SIZE, self.content_color()))
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().changeEvent(event)
-        if event.type() == QEvent.EnabledChange and hasattr(self, "_disabled_icon"):
-            self.setIcon(self.icon() if self.isEnabled() else self._disabled_icon)
+        if event.type() in (QEvent.EnabledChange, QEvent.StyleChange):
+            self.refresh_icon()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        rect = self.shape_rect()
+        paint_shadow(
+            painter,
+            rect,
+            int(self.shape_radius(rect)),
+            self.shadow_level(),
+            self._palette,
+            self.theme_name(),
+            self.devicePixelRatioF(),
+        )
+        self.paint_surface(painter)
+        font = ui_font("label_large")
+        painter.setFont(font)
+        painter.setPen(QColor(self.content_color()))
+        metrics = QFontMetricsF(font)
+        text = self.text()
+        text_width = metrics.horizontalAdvance(text)
+        total = text_width + FAB_ICON_SIZE + ICON_GAP
+        left = rect.center().x() - total / 2
+        side = float(FAB_ICON_SIZE)
+        qicons.paint(
+            painter,
+            self.icon_name,
+            QRectF(left, rect.center().y() - side / 2, side, side),
+            self.content_color(),
+        )
+        left += side + ICON_GAP
+        painter.drawText(
+            QRectF(left, rect.top(), text_width + 1, rect.height()),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            text,
+        )
+        if self._focused:
+            self.paint_focus_ring(painter, rect)
+        painter.end()
+
+    # 涟漪与按钮一致
+    mousePressEvent = M3Button.mousePressEvent
+    mouseReleaseEvent = M3Button.mouseReleaseEvent
+    keyPressEvent = M3Button.keyPressEvent
+    start_ripple = M3Button.start_ripple
+
+
+
+class M3Labeled(QWidget):
+    """给非字段控件套上与轮廓框同一套标签系统。
+
+    分段按钮、开关这类控件自己没有标签，原来在控件上方堆一行说明文字，
+    于是 56dp 的轮廓框与 40dp / 32dp 的控件顶边差出一级台阶。
+    这里把标签画在与浮动标签同一条基线上（框顶 8.5dp），控件在剩下的
+    48dp 内容带里垂直居中，与文本框、下拉框的输入区对齐。
+    """
+
+    def __init__(self, label: str, child: QWidget, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._label = label
+        self.child = child
+        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._notch_role = "surface_container_low"
+        self.setFixedHeight(qtheme.METRICS["text_field"])
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, FIELD_TOP, 0, qtheme.METRICS["text_field"] - FIELD_TOP - 48)
+        layout.setSpacing(0)
+        layout.addWidget(child, 0, Qt.AlignLeft | Qt.AlignVCenter)
+
+    def label(self) -> str:
+        return self._label
+
+    def set_palette(self, palette: dict[str, str], role: str | None = None) -> None:
+        self._palette = palette
+        if role:
+            self._notch_role = role
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+        _draw_floating_label(
+            painter,
+            rect,
+            self._palette,
+            self._label,
+            focused=False,
+            notch_role=self._notch_role,
+        )
+        painter.end()
 
 
 class M3Chip(QLabel):
-    """标签芯片：32dp 高、全圆、容器色调。"""
+    """标签芯片：32dp 高、8dp 圆角（M3 small 档）、容器色调。
+
+    QLabel 的 QSS 背景不会被 ``border-radius`` 裁切（只有描边会），
+    所以底色与圆角由 ``paintEvent`` 自绘，QSS 只留字体与内边距。
+    """
+
+    PADDING = 12
 
     def __init__(self, text: str = "", accent: bool = False, parent: QWidget | None = None):
         super().__init__(text, parent)
+        self._accent = bool(accent)
+        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
         self.setObjectName("m3ChipAccent" if accent else "m3Chip")
         self.setFixedHeight(qtheme.METRICS["chip"])
         self.setAlignment(Qt.AlignCenter)
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        self.update()
+
+    def radius(self) -> int:
+        return qtheme.radius(qtheme.COMPONENT_SHAPE["chip"], self.height())
+
+    def sizeHint(self):  # noqa: N802
+        hint = super().sizeHint()
+        return QSize(hint.width() + self.PADDING * 2, qtheme.METRICS["chip"])
+
+    def minimumSizeHint(self):  # noqa: N802
+        return self.sizeHint()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        radius = self.radius()
+        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if self._accent:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(self._palette["secondary_container"]))
+        else:
+            painter.setPen(QPen(QColor(self._palette["outline"]), 1.0))
+            painter.setBrush(QColor(self._palette["surface_container_high"]))
+        painter.drawRoundedRect(box, radius, radius)
+        painter.end()
+        super().paintEvent(event)
 
 
 # ---------------------------------------------------------------- 轮廓文本框
@@ -876,7 +1551,8 @@ class M3Select(QWidget):
     # ---------- 交互 ----------
 
     def _open_menu(self) -> None:
-        menu = QMenu(self)
+        menu = M3Menu(self)
+        menu.set_palette(self._palette)
         menu.setMinimumWidth(max(self.width(), qtheme.METRICS["menu_min_width"]))
         for index, text in enumerate(self._items):
             action = menu.addAction(text)
@@ -959,6 +1635,194 @@ class M3Select(QWidget):
 # ---------------------------------------------------------------- 分段按钮
 
 
+class _M3Segment(QPushButton, _M3Interactive):
+    """分段按钮的一段：自绘底色与状态层，外圈与分隔线拼出整组的轮廓。
+
+    焦点指示按设计 D5 由**整组**画一个环：每段把整组轮廓路径裁到自己的矩形
+    再描边，拼起来就是一条连续的 3dp 环，相邻段不会各出一个环。
+    """
+
+    def __init__(self, text: str, group: QWidget):
+        super().__init__(text, group)
+        self._init_interaction()
+        self._group = group
+        self._position = "middle"
+        self._group_focused = False
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setFixedHeight(qtheme.METRICS["segmented"])
+        self.setFont(ui_font("label_large"))
+
+    # ---------- 形状 ----------
+
+    def set_position(self, position: str) -> None:
+        self._position = position
+        self.setProperty("segment", position)
+        self.update()
+
+    def segment_shape(self, rect: QRectF) -> QPainterPath:
+        radius = qtheme.radius(qtheme.COMPONENT_SHAPE["segmented"], int(rect.height()))
+        path = QPainterPath()
+        left = radius if self._position in ("first", "only") else 0.0
+        right = radius if self._position in ("last", "only") else 0.0
+        path.moveTo(rect.left() + left, rect.top())
+        if right:
+            path.lineTo(rect.right() - right, rect.top())
+            path.arcTo(QRectF(rect.right() - 2 * right, rect.top(), 2 * right, 2 * right), 90, -90)
+            path.lineTo(rect.right(), rect.bottom() - right)
+            path.arcTo(
+                QRectF(rect.right() - 2 * right, rect.bottom() - 2 * right, 2 * right, 2 * right), 0, -90
+            )
+        else:
+            path.lineTo(rect.right(), rect.top())
+            path.lineTo(rect.right(), rect.bottom())
+        if left:
+            path.lineTo(rect.left() + left, rect.bottom())
+            path.arcTo(
+                QRectF(rect.left(), rect.bottom() - 2 * left, 2 * left, 2 * left), 270, -90
+            )
+            path.lineTo(rect.left(), rect.top() + left)
+            path.arcTo(QRectF(rect.left(), rect.top(), 2 * left, 2 * left), 180, -90)
+        else:
+            path.lineTo(rect.left(), rect.bottom())
+            path.lineTo(rect.left(), rect.top())
+        path.closeSubpath()
+        return path
+
+    def group_rect(self) -> QRectF:
+        """整组在本地坐标里的矩形，用来拼外圈与分隔线。"""
+        return QRectF(self._group.rect()).translated(-self.x(), -self.y())
+
+    def group_outline(self, inset: float) -> QPainterPath:
+        group = self.group_rect().adjusted(inset, inset, -inset, -inset)
+        radius = qtheme.radius(qtheme.COMPONENT_SHAPE["segmented"], int(group.height()))
+        path = QPainterPath()
+        path.addRoundedRect(group, radius, radius)
+        return path
+
+    def shape_rect(self) -> QRectF:
+        return QRectF(self.rect())
+
+    def shape_radius(self, rect: QRectF) -> float:
+        return qtheme.radius(qtheme.COMPONENT_SHAPE["segmented"], int(rect.height()))
+
+    def shape_path(self, rect: QRectF | None = None) -> QPainterPath:
+        return self.segment_shape(QRectF(self.rect()) if rect is None else rect)
+
+    # ---------- 外观 ----------
+
+    def container_color(self) -> str | None:
+        if self.isChecked() and self.isEnabled():
+            return self._palette["secondary_container"]
+        return None
+
+    def content_color(self) -> str:
+        if not self.isEnabled():
+            return _state(
+                self._palette["on_surface"], self._palette["surface"], qtheme.STATE["disabled_content"]
+            )
+        if self.isChecked():
+            return self._palette["on_secondary_container"]
+        return self._palette["on_surface"]
+
+    def border_color(self) -> str | None:
+        return self._palette["outline"] if self.isEnabled() else self._palette["outline_variant"]
+
+    def ripple_role(self) -> str:
+        return "on_secondary_container" if self.isChecked() else "on_surface"
+
+    def state_layers(self) -> list[tuple[str, float]]:
+        overlay = "on_secondary_container" if self.isChecked() else "on_surface"
+        layers: list[tuple[str, float]] = []
+        if self._hover and self.isEnabled():
+            layers.append((overlay, qtheme.STATE["hover"]))
+        if self._group_focused:
+            layers.append((overlay, qtheme.STATE["focus"]))
+        if self._pressed and self.isEnabled():
+            layers.append((overlay, qtheme.STATE["pressed"]))
+        return layers
+
+    def content_size(self) -> QSize:
+        metrics = QFontMetricsF(ui_font("label_large"))
+        width = int(math.ceil(metrics.horizontalAdvance(self.text()))) + 18 * 2
+        return QSize(width, qtheme.METRICS["segmented"])
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.content_size()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return self.content_size()
+
+    # ---------- 绘制 ----------
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        rect = QRectF(self.rect())
+        path = self.segment_shape(rect)
+
+        painter.save()
+        painter.setClipPath(path)
+        container = self.container_color()
+        if container is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(container))
+            painter.drawPath(path)
+        for role, alpha in self.state_layers():
+            overlay = QColor(self._palette[role])
+            overlay.setAlphaF(alpha)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(overlay)
+            painter.drawPath(path)
+        self.paint_ripple(painter, path, rect)
+        painter.restore()
+
+        # 描边只有整组的一条外轮廓（M3 分段按钮段间不画分隔线），
+        # 把整组轮廓裁到本段再描一次，拼起来就是连续的一圈。
+        border = self.border_color()
+        if border is not None:
+            painter.save()
+            painter.setClipRect(rect)
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(border), 1.0))
+            painter.drawPath(self.group_outline(0.5))
+            painter.restore()
+
+        font = ui_font("label_large")
+        painter.setFont(font)
+        painter.setPen(QColor(self.content_color()))
+        painter.drawText(rect, Qt.AlignCenter, self.text())
+
+        if self._group_focused:
+            self._paint_group_ring(painter)
+        painter.end()
+
+    def _paint_group_ring(self, painter: QPainter) -> None:
+        width = float(qtheme.METRICS["focus_ring"])
+        painter.save()
+        painter.setClipRect(QRectF(self.rect()))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self._palette["primary"]), width))
+        painter.drawPath(self.group_outline(width / 2))
+        painter.restore()
+
+    # ---------- 交互 ----------
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.isEnabled():
+            self._pressed = True
+            set_ripple(self, event.position())
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._pressed = False
+            self.update()
+        super().mouseReleaseEvent(event)
+
+
 class M3SegmentedButton(QWidget):
     """分段按钮：40dp 高、外全圆内直角，单选用 QButtonGroup。"""
 
@@ -966,7 +1830,7 @@ class M3SegmentedButton(QWidget):
 
     def __init__(self, items: list[str] | None = None, parent: QWidget | None = None):
         super().__init__(parent)
-        self._buttons: list[QPushButton] = []
+        self._buttons: list[_M3Segment] = []
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self.row = QHBoxLayout(self)
@@ -982,12 +1846,8 @@ class M3SegmentedButton(QWidget):
 
     def addItems(self, items) -> None:  # noqa: N802
         for text in items:
-            button = QPushButton(text)
-            button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setFocusPolicy(Qt.NoFocus)
-            button.setFixedHeight(qtheme.METRICS["segmented"])
-            button.setFont(ui_font("label_large"))
+            button = _M3Segment(text, self)
+            button.set_palette(self._palette)
             self._group.addButton(button)
             self._buttons.append(button)
             self.row.addWidget(button)
@@ -1007,9 +1867,8 @@ class M3SegmentedButton(QWidget):
                 segment = "last"
             else:
                 segment = "middle"
-            button.setProperty("segment", segment)
-            button.style().unpolish(button)
-            button.style().polish(button)
+            button.set_position(segment)
+            button._group_focused = self._focused
 
     def _on_clicked(self) -> None:
         self.currentIndexChanged.emit(self.currentIndex())
@@ -1027,6 +1886,8 @@ class M3SegmentedButton(QWidget):
     def setCurrentIndex(self, index: int, emit: bool = False) -> None:  # noqa: N802
         if 0 <= index < len(self._buttons):
             self._buttons[index].setChecked(True)
+            for button in self._buttons:
+                button.update()
             if emit:
                 self.currentIndexChanged.emit(index)
 
@@ -1075,22 +1936,24 @@ class M3SegmentedButton(QWidget):
         super().focusOutEvent(event)
 
     def _sync_focus_ring(self) -> None:
-        for index, button in enumerate(self._buttons):
-            button.setProperty("ring", "true" if self._focused and index == self.currentIndex() else "false")
-            button.style().unpolish(button)
-            button.style().polish(button)
+        for button in self._buttons:
+            button._group_focused = self._focused
+            button.update()
 
     def focus_ring_visible(self) -> bool:
         return self._focused
 
     def set_palette(self, palette: dict[str, str]) -> None:
         self._palette = palette
+        for button in self._buttons:
+            button.set_palette(palette)
         self.update()
 
     def setEnabled(self, enabled: bool) -> None:  # noqa: N802
         super().setEnabled(enabled)
         for button in self._buttons:
             button.setEnabled(enabled)
+        self.update()
 
 
 # ---------------------------------------------------------------- 开关
@@ -1107,11 +1970,22 @@ class M3Switch(QWidget):
         self._position = 1.0 if checked else 0.0
         self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
         self._hover = False
-        self.setFixedSize(qtheme.METRICS["switch_width"], qtheme.METRICS["switch_height"])
+        self._pressed = False
+        self._focused = False
+        inset = qtheme.METRICS["focus_ring"] + qtheme.METRICS["focus_offset"]
+        self.setFixedSize(
+            qtheme.METRICS["switch_width"] + 2 * inset,
+            qtheme.METRICS["switch_height"] + 2 * inset,
+        )
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAccessibleName("开关")
         self._animation: QVariantAnimation | None = None
+
+    def track_rect(self) -> QRectF:
+        """轨道是 52×32；控件矩形四周多留出焦点环的位置（5dp）。"""
+        inset = float(qtheme.METRICS["focus_ring"] + qtheme.METRICS["focus_offset"])
+        return QRectF(self.rect()).adjusted(inset, inset, -inset, -inset)
 
     def isChecked(self) -> bool:  # noqa: N802
         return self._checked
@@ -1157,7 +2031,16 @@ class M3Switch(QWidget):
         self._position = float(value)
         self.update()
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._pressed = False
+            self.update()
         if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
             self.toggle()
             self.setFocus(Qt.MouseFocusReason)
@@ -1179,40 +2062,75 @@ class M3Switch(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._focused = True
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self._focused = False
+        self.update()
+        super().focusOutEvent(event)
+
+    def thumb_size(self) -> float:
+        """未选中 16dp、选中 24dp，随动画位置插值。"""
+        small = float(qtheme.METRICS["switch_thumb_off"])
+        large = float(qtheme.METRICS["switch_thumb"])
+        return small + (large - small) * self._position
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        height = self.height()
-        width = self.width()
-        track = QRectF(0, 0, width, height)
-        if self._checked:
-            track_color = self._palette["primary"]
-        else:
-            track_color = _state(
-                self._palette["surface_variant"], self._palette["on_surface"], 0.12
-            )
-        if self._hover:
-            track_color = _state(track_color, self._palette["on_surface"], qtheme.STATE["hover"])
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(track_color))
-        painter.drawRoundedRect(track, height / 2, height / 2)
+        track = self.track_rect()
+        height = track.height()
+        width = track.width()
+        radius = height / 2
+        border = float(qtheme.METRICS["switch_track_border"])
 
-        thumb_size = qtheme.METRICS["switch_thumb"]
-        margin = (height - thumb_size) / 2
-        travel = width - thumb_size - margin * 2
-        x = margin + travel * self._position
+        painter.setPen(Qt.NoPen)
+        if self._checked:
+            painter.setBrush(QColor(self._palette["primary"]))
+            painter.drawRoundedRect(track, radius, radius)
+        else:
+            painter.setBrush(QColor(self._palette["surface_variant"]))
+            painter.drawRoundedRect(track, radius, radius)
+            # 未选中靠 2dp 描边立住形状，不靠满填的灰底
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(self._palette["outline"]), border))
+            painter.drawRoundedRect(track.adjusted(border / 2, border / 2, -border / 2, -border / 2), radius, radius)
+
+        # 状态层：先悬停再按下，两层独立叠加，只染轨道不染滑块
+        painter.setPen(Qt.NoPen)
+        for active, ratio in ((self._hover, qtheme.STATE["hover"]), (self._pressed, qtheme.STATE["pressed"])):
+            if not active:
+                continue
+            overlay = QColor(self._palette["on_surface"] if self._checked else self._palette["on_surface"])
+            overlay.setAlphaF(ratio)
+            painter.setBrush(overlay)
+            painter.drawRoundedRect(track, radius, radius)
+
+        thumb_size = self.thumb_size()
+        margin = track.top() + (height - thumb_size) / 2
+        # 滑块中心在两个端点的边距之间插值，两端都贴边
+        left = track.left() + (height - thumb_size) / 2
+        right = track.right() - (height - thumb_size) / 2 - thumb_size
+        x = left + (right - left) * self._position
         thumb = QRectF(x, margin, thumb_size, thumb_size)
         thumb_color = self._palette["on_primary"] if self._checked else self._palette["outline"]
         painter.setBrush(QColor(thumb_color))
         painter.drawEllipse(thumb)
 
-        if self.hasFocus():
-            painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QColor(self._palette["primary"]), 2))
-            painter.drawRoundedRect(
-                QRectF(self.rect()).adjusted(1, 1, -1, -1), height / 2 + 1, height / 2 + 1
-            )
+        if self._focused:
+            self._paint_focus_ring(painter, track, radius)
         painter.end()
+
+    def _paint_focus_ring(self, painter: QPainter, track: QRectF, radius: float) -> None:
+        """3dp 外环、与轨道边缘相距 2dp；控件矩形已为它留出 5dp。"""
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self._palette["primary"]), qtheme.METRICS["focus_ring"]))
+        offset = qtheme.METRICS["focus_offset"] + qtheme.METRICS["focus_ring"] / 2
+        ring = track.adjusted(-offset, -offset, offset, offset)
+        painter.drawRoundedRect(ring, radius + offset, radius + offset)
 
 
 # ---------------------------------------------------------------- 勾选框
@@ -1265,6 +2183,7 @@ class M3CheckBox(QWidget):
         self._checked = bool(checked)
         self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
         self._hover = False
+        self._focused = False
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFixedHeight(qtheme.METRICS["touch_target"])
@@ -1317,24 +2236,55 @@ class M3CheckBox(QWidget):
         self.update()
         super().leaveEvent(event)
 
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._focused = True
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self._focused = False
+        self.update()
+        super().focusOutEvent(event)
+
+    def focus_ring_visible(self) -> bool:
+        return self._focused
+
+    def box_rect(self) -> QRectF:
+        """没有文字时（表头全选）方框居中，与行首勾选框同轴。"""
+        size = float(qtheme.METRICS["checkbox"])
+        if not self._text:
+            return QRectF((self.width() - size) / 2, (self.height() - size) / 2, size, size)
+        return QRectF(6, (self.height() - size) / 2, size, size)
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        box = QRectF(6, (self.height() - 18) / 2, 18, 18)
+        box = self.box_rect()
         paint_check(painter, box, self._checked, self._palette, hovered=self._hover, enabled=self.isEnabled())
-        painter.setFont(ui_font("body_medium"))
-        painter.setPen(QColor(self._palette["on_surface"] if self.isEnabled() else self._palette["on_surface_variant"]))
-        painter.drawText(
-            QRectF(box.right() + 8, 0, self.width() - box.right() - 12, self.height()),
-            Qt.AlignLeft | Qt.AlignVCenter,
-            self._text,
-        )
-        if self.hasFocus():
-            painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(QColor(self._palette["primary"]), 2))
-            painter.drawRoundedRect(
-                QRectF(box.adjusted(-4, -4, 4, 4)), 6, 6
+        if self._text:
+            painter.setFont(ui_font("body_medium"))
+            painter.setPen(
+                QColor(
+                    self._palette["on_surface"]
+                    if self.isEnabled()
+                    else self._palette["on_surface_variant"]
+                )
             )
+            painter.drawText(
+                QRectF(box.right() + 8, 0, self.width() - box.right() - 12, self.height()),
+                Qt.AlignLeft | Qt.AlignVCenter,
+                self._text,
+            )
+        # 表头那只全选框没有文字，焦点环不能跟着文字一起被跳过
+        if self._focused:
+            # 3dp 外环 + 2dp 偏移，画在方框外侧（勾选框自己有 48dp 触摸目标）
+            width = float(qtheme.METRICS["focus_ring"])
+            offset = float(qtheme.METRICS["focus_offset"])
+            grow = offset + width / 2
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor(self._palette["primary"]), width))
+            ring = box.adjusted(-grow, -grow, grow, grow)
+            painter.drawRoundedRect(ring, 2 + grow, 2 + grow)
         painter.end()
 
 
@@ -1790,7 +2740,8 @@ class TrackDelegate(QStyledItemDelegate):
         elif column == COL_ARTIST:
             color = variant
         elif column == COL_ALBUM:
-            color = primary if text else variant
+            # 专辑名可编辑，但不是链接：正文色 + 行尾编辑提示
+            color = self.map["on_surface"] if text else variant
         elif column == COL_TARGET:
             color = variant
         elif column == COL_NOTE:
@@ -1807,18 +2758,26 @@ class TrackDelegate(QStyledItemDelegate):
             icon_rect = QRectF(text_rect.left(), rect.center().y() - 8, 16, 16)
             qicons.paint(painter, "folder_open", icon_rect, color)
             text_rect.setLeft(icon_rect.right() + 6)
+        hint_width = 0.0
+        if column == COL_ALBUM:
+            # 行尾常驻编辑提示：14dp 图标，悬停时加深
+            hint_width = 14.0 + 8.0
+            text_rect.setRight(text_rect.right() - hint_width)
         elided = metrics.elidedText(text, Qt.ElideRight, max(8.0, text_rect.width()))
         painter.setPen(QColor(color))
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, elided)
 
-        if column == COL_ALBUM and text:
-            underline = QRectF(
-                text_rect.left(),
-                rect.center().y() + metrics.height() / 2 - 1,
-                min(metrics.horizontalAdvance(elided), text_rect.width()),
-                1.0,
+        if column == COL_ALBUM:
+            hint_color = self.map["on_surface_variant"]
+            if row == self.hover_row and enabled:
+                hint_color = self.map["on_surface"]
+            hint = QRectF(
+                rect.right() - pad - 14.0,
+                rect.center().y() - 7.0,
+                14.0,
+                14.0,
             )
-            painter.fillRect(underline, QColor(color))
+            qicons.paint(painter, "edit", hint, hint_color)
         painter.restore()
 
     # ---------- 交互 ----------
@@ -1853,8 +2812,44 @@ class TrackDelegate(QStyledItemDelegate):
         model.setData(index, editor.text().strip(), Qt.DisplayRole)
 
 
+class FocusRingOverlay(QWidget):
+    """覆盖在控件之上的焦点环。
+
+    表格这类控件的子控件（视口）会把父级 `paintEvent` 画的环盖住，所以环单独
+    做成一个透明、不吃鼠标的覆盖层，尺寸跟随宿主，画在最后一个（设计 D5）。
+    """
+
+    def __init__(self, host: QWidget, palette: dict[str, str], shape: str = "medium"):
+        super().__init__(host)
+        self._palette = palette
+        self._shape = shape
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        width = float(qtheme.METRICS["focus_ring"])
+        radius = qtheme.radius(qtheme.SHAPES[self._shape], self.height())
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self._palette["primary"]), width))
+        painter.drawRoundedRect(
+            QRectF(self.rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2), radius, radius
+        )
+        painter.end()
+
+
 class TrackTable(QTableView):
     """结果表：48dp 行、无网格竖线、列宽按视口比例算一次并保持稳定。"""
+
+    select_all_toggled = Signal(bool)
 
     SELECT_WIDTH = 64
     RATIOS = {COL_NAME: 0.26, COL_ARTIST: 0.13, COL_ALBUM: 0.21, COL_TARGET: 0.21, COL_NOTE: 0.19}
@@ -1863,7 +2858,7 @@ class TrackTable(QTableView):
         self,
         palette: dict[str, str],
         parent: QWidget | None = None,
-        surface_role: str = "surface",
+        surface_role: str = "surface_container_lowest",
     ):
         super().__init__(parent)
         self.surface_role = surface_role
@@ -1887,18 +2882,29 @@ class TrackTable(QTableView):
         self.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         header = self.horizontalHeader()
         header.setHighlightSections(False)
-        header.setFixedHeight(40)
+        header.setFixedHeight(HEADER_HEIGHT)
         header.setStretchLastSection(False)
         header.setSectionsClickable(False)
         header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         for column in range(len(COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
             self.setColumnWidth(column, self._column_width(column, 1000))
+        # 全选框在表头首列，与行首勾选框同轴；模型设置后再挂上去
+        self.select_all = M3CheckBox("")
+        self.select_all.setFixedSize(self.SELECT_WIDTH, HEADER_HEIGHT)
+        self.select_all.setAccessibleName("全选")
+        self.select_all.setToolTip("全选 / 全不选")
+        self.select_all.toggled.connect(self._on_select_all_toggled)
+        self._select_all_owner = None
         self.entered.connect(self._on_entered)
         self.viewport().installEventFilter(self)
+        # 焦点环画在覆盖层里：视口是子控件，父级 paintEvent 画的环会被它盖住
+        self._focused = False
+        self.ring = FocusRingOverlay(self, palette, shape="medium")
 
     def set_palette(self, palette: dict[str, str], surface_role: str | None = None) -> None:
         self.delegate_.set_palette(palette, surface_role if surface_role is not None else self.surface_role)
+        self.ring.set_palette(palette)
         self.viewport().update()
 
     def _column_width(self, column: int, available: int) -> int:
@@ -1909,6 +2915,60 @@ class TrackTable(QTableView):
     def setModel(self, model) -> None:  # noqa: N802
         super().setModel(model)
         self.resize_columns()
+        self._attach_select_all()
+
+    # ---------- 表头全选 ----------
+
+    def _attach_select_all(self) -> None:
+        """把全选框挂到表头首列。
+
+        不用 ``setIndexWidget``：模型为空时它拿到的是无效索引，挂不上去。
+        直接以表头为父控件摆位，列宽固定、没有横向滚动，位置就稳定。
+        """
+        header = self.horizontalHeader()
+        if self.select_all.parent() is not header:
+            self.select_all.setParent(header)
+        self._place_select_all()
+
+    def _place_select_all(self) -> None:
+        header = self.horizontalHeader()
+        left = header.sectionViewportPosition(COL_SELECT)
+        width = header.sectionSize(COL_SELECT)
+        self.select_all.setGeometry(left, 0, width, HEADER_HEIGHT)
+        self.select_all.show()
+
+    def select_all_widget(self) -> M3CheckBox:
+        return self.select_all
+
+    def set_select_all(self, checked: bool, enabled: bool = True) -> None:
+        """回填表头全选框状态；不触发 ``select_all_toggled``。"""
+        self.select_all.setEnabled(bool(enabled))
+        self.select_all.setChecked(bool(checked))
+
+    def _on_select_all_toggled(self, checked: bool) -> None:
+        self.select_all_toggled.emit(bool(checked))
+
+    # ---------- 焦点指示 ----------
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._focused = True
+        self._sync_focus_ring()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802
+        self._focused = False
+        self._sync_focus_ring()
+        super().focusOutEvent(event)
+
+    def _sync_focus_ring(self) -> None:
+        self.ring.setGeometry(self.rect())
+        self.ring.setVisible(self._focused)
+        if self._focused:
+            self.ring.raise_()
+            self.ring.update()
+
+    def focus_ring_visible(self) -> bool:
+        return self._focused
 
     def resize_columns(self) -> None:
         # 固定按控件宽度算（预留竖向滚动条），列宽不随数据多少变化
@@ -1916,14 +2976,17 @@ class TrackTable(QTableView):
         self.setColumnWidth(COL_SELECT, self.SELECT_WIDTH)
         for column in self.RATIOS:
             self.setColumnWidth(column, self._column_width(column, available))
+        self._place_select_all()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self.resize_columns()
+        self._sync_focus_ring()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         self.resize_columns()
+        self._sync_focus_ring()
 
     def _on_entered(self, index) -> None:
         if index.row() != self.delegate_.hover_row:

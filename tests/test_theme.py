@@ -157,8 +157,18 @@ class ShapeAndMetricsTest(unittest.TestCase):
         self.assertEqual(qtheme.STATE["focus"], 0.10)
         self.assertEqual(qtheme.STATE["pressed"], 0.10)
         self.assertEqual(qtheme.STATE["dragged"], 0.16)
+        self.assertEqual(qtheme.STATE["ripple"], 0.12)
         self.assertEqual(qtheme.STATE["disabled_content"], 0.38)
         self.assertEqual(qtheme.STATE["disabled_container"], 0.12)
+
+    def test_component_shapes_come_from_steps(self):
+        """芯片是 small，不是全圆药丸；按钮族仍是全圆。"""
+        for name, step in qtheme.COMPONENT_SHAPE.items():
+            self.assertIn(step, qtheme.SHAPES, name)
+        self.assertEqual(qtheme.radius(qtheme.COMPONENT_SHAPE["chip"], 32), 8)
+        self.assertEqual(qtheme.radius(qtheme.COMPONENT_SHAPE["card"], 32), 12)
+        self.assertEqual(qtheme.radius(qtheme.COMPONENT_SHAPE["button"], 40), 20)
+        self.assertEqual(qtheme.radius(qtheme.COMPONENT_SHAPE["dialog"], 32), 28)
 
     def test_grid_is_eight_dp_based(self):
         for value in qtheme.GRID:
@@ -180,6 +190,20 @@ class ShapeAndMetricsTest(unittest.TestCase):
         self.assertEqual(m["dialog_padding"], 24)
         self.assertEqual(m["min_window"], (720, 560))
         self.assertGreaterEqual(m["touch_target"], 48)
+
+    def test_interaction_metrics(self):
+        """新增的交互组件度量：开关、勾选框、滚动条、焦点环。"""
+        m = qtheme.METRICS
+        self.assertEqual((m["switch_width"], m["switch_height"]), (52, 32))
+        self.assertEqual(m["switch_thumb"], 24)
+        self.assertEqual(m["switch_thumb_off"], 16)
+        self.assertEqual(m["switch_track_border"], 2)
+        self.assertEqual(m["checkbox"], 18)
+        self.assertEqual(m["scrollbar"], 4)
+        self.assertEqual(m["scrollbar_hover"], 8)
+        self.assertEqual(m["focus_ring"], 3)
+        self.assertEqual(m["focus_offset"], 2)
+        self.assertGreater(m["switch_width"], m["switch_height"])
 
 
 class StateLayerTest(unittest.TestCase):
@@ -224,8 +248,10 @@ class StateLayerTest(unittest.TestCase):
         for name in qtheme.THEME_CHOICES:
             qss = m3widgets.stylesheet(qtheme.palette(name))
             self.assertIn(":hover", qss)
-            self.assertIn(":pressed", qss)
             self.assertIn("border-radius", qss)
+            # 按钮族自绘后 QSS 里不应再出现按钮状态规则（设计 D1）
+            self.assertNotIn("QPushButton[variant", qss)
+            self.assertNotIn("QPushButton:press", qss)
 
 
 if __name__ == "__main__":

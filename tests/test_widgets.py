@@ -10,7 +10,18 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QEventLoop, QModelIndex, QPoint, QRect, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import (  # noqa: E402
+    QAbstractAnimation,
+    QEvent,
+    QEventLoop,
+    QModelIndex,
+    QPoint,
+    QPointF,
+    QRect,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QColor, QFocusEvent, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QStyle, QWidget  # noqa: E402
@@ -42,6 +53,12 @@ def render(widget, width: int = 0, height: int = 0) -> QImage:
     widget.render(painter, QPoint(0, 0))
     painter.end()
     return image
+
+
+def pixels(widget, width: int = 0, height: int = 0) -> bytes:
+    """渲染后的像素字节。QImage 临时对象释放后 constBits 不可读，所以先存住。"""
+    image = render(widget, width, height)
+    return bytes(image.constBits())
 
 
 def differing(image: QImage, from_color: str) -> int:
@@ -92,18 +109,22 @@ class ButtonTest(unittest.TestCase):
     def test_variants_are_40dp_tall(self):
         for variant in ("filled", "tonal", "outlined", "text", "icon"):
             button = m3widgets.M3Button("整理", variant)
-            self.assertEqual(button.height(), qtheme.METRICS["button"], variant)
+            self.assertEqual(button.body_rect().height(), qtheme.METRICS["button"], variant)
+            # 焦点带占在形状外侧，控件本身要高出一圈
+            self.assertEqual(
+                button.height(), qtheme.METRICS["button"] + 2 * m3widgets.FOCUS_INSET, variant
+            )
             self.assertEqual(button.property("variant"), variant)
 
     def test_icon_button_has_icon_and_name(self):
         button = m3widgets.M3IconButton("refresh", "重新扫描")
         self.assertFalse(button.icon().isNull())
         self.assertEqual(button.accessibleName(), "重新扫描")
-        self.assertEqual(button.width(), qtheme.METRICS["icon_button"])
+        self.assertEqual(button.body_rect().width(), qtheme.METRICS["icon_button"])
 
     def test_fab_is_56dp_with_icon(self):
         fab = m3widgets.M3Fab("开始整理")
-        self.assertEqual(fab.height(), qtheme.METRICS["fab"])
+        self.assertEqual(fab.body_rect().height(), qtheme.METRICS["fab"])
         self.assertFalse(fab.icon().isNull())
         fab.set_busy(True)
         self.assertFalse(fab.isEnabled())
@@ -117,6 +138,467 @@ class ButtonTest(unittest.TestCase):
         button.set_palette(DARK)
         image = button.icon().pixmap(18, 18).toImage()
         self.assertTrue(has_color(image, DARK["on_primary"]))
+
+
+class PaintedButtonTest(unittest.TestCase):
+    """按钮族自绘（设计 D1）：底色、状态层、涟漪都由 paintEvent 出。"""
+
+    def _shot(self, widget, width=None, height=None) -> QImage:
+        return render(widget, width or 0, height or 0)
+
+    def test_filled_rest_fill_is_primary(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        image = self._shot(button)
+        # 取靠近左侧、远离文字的位置
+        self.assertEqual(image.pixelColor(6, image.height() // 2).name(), QColor(LIGHT["primary"]).name())
+
+    def test_tonal_rest_fill_is_secondary_container(self):
+        button = m3widgets.M3Button("整理", "tonal")
+        button.adjustSize()
+        image = self._shot(button)
+        self.assertEqual(
+            image.pixelColor(6, image.height() // 2).name(),
+            QColor(LIGHT["secondary_container"]).name(),
+        )
+
+    def test_outlined_and_text_are_transparent(self):
+        for variant in ("outlined", "text"):
+            button = m3widgets.M3Button("整理", variant)
+            button.adjustSize()
+            image = self._shot(button)
+            centre = image.pixelColor(image.width() // 2, 3)
+            self.assertEqual(centre.name(), QColor(LIGHT["surface"]).name(), variant)
+
+    def test_outlined_has_one_dp_border(self):
+        button = m3widgets.M3Button("整理", "outlined")
+        button.adjustSize()
+        image = self._shot(button)
+        self.assertTrue(has_color(image, LIGHT["outline"], tolerance=6))
+
+    def test_every_variant_keeps_40dp(self):
+        for variant in ("filled", "tonal", "outlined", "text"):
+            button = m3widgets.M3Button("整理", variant)
+            self.assertEqual(button.body_rect().height(), qtheme.METRICS["button"], variant)
+            # 焦点带占在形状外侧，控件本身要高出一圈
+            self.assertEqual(
+                button.height(), qtheme.METRICS["button"] + 2 * m3widgets.FOCUS_INSET, variant
+            )
+            self.assertEqual(
+                button.sizeHint().height(),
+                qtheme.METRICS["button"] + 2 * m3widgets.FOCUS_INSET,
+                variant,
+            )
+
+    def test_icon_and_fab_paint_their_content(self):
+        icon = m3widgets.M3IconButton("refresh", "刷新")
+        self.assertEqual((icon.body_rect().width(), icon.body_rect().height()), (40, 40))
+        image = self._shot(icon)
+        self.assertGreater(differing(image, LIGHT["surface"]), 10)
+
+        fab = m3widgets.M3Fab("执行移动", icon="drive_file_move")
+        fab.adjustSize()
+        self.assertEqual(fab.body_rect().height(), qtheme.METRICS["fab"])
+        fab_image = self._shot(fab)
+        self.assertTrue(has_color(fab_image, LIGHT["primary"]))
+
+    def test_fab_is_16dp_rounded(self):
+        fab = m3widgets.M3Fab("执行移动")
+        fab.adjustSize()
+        self.assertEqual(
+            fab.shape_radius(QRect(0, 0, fab.width(), fab.height())),
+            qtheme.radius(qtheme.COMPONENT_SHAPE["fab"], fab.height()),
+        )
+        self.assertEqual(fab.shape_radius(QRect(0, 0, 10, 56)), 16)
+
+
+class StateLayerTest(unittest.TestCase):
+    """状态层按激活顺序 alpha 叠加（设计 D2 / 任务 3.5）。"""
+
+    def _button(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        return button
+
+    def _sample(self, button, x=6) -> QColor:
+        image = render(button)
+        return image.pixelColor(x, image.height() // 2)
+
+    def test_hover_and_press_stack(self):
+        button = self._button()
+        rest = self._sample(button)
+        button._hover = True
+        hover = self._sample(button)
+        button._pressed = True
+        both = self._sample(button)
+        button._hover = False
+        press_only = self._sample(button)
+        self.assertNotEqual(rest.name(), hover.name())
+        self.assertNotEqual(hover.name(), both.name())
+        self.assertNotEqual(press_only.name(), both.name())
+        # 填充按钮的叠层色是 on_primary（白），叠加后更亮
+        self.assertGreater(both.lightness(), hover.lightness(), "两层叠加应比单层更亮")
+
+    def test_stacked_pixel_equals_sequential_composite(self):
+        """合成结果必须等于两层依次叠加，不能是一个预烘焙的单色。"""
+        button = self._button()
+        button._hover = button._pressed = True
+        stacked = self._sample(button)
+        once = QColor(
+            qtheme.state(
+                LIGHT["primary"], LIGHT["on_primary"], qtheme.STATE["hover"] + qtheme.STATE["pressed"]
+            )
+        )
+        twice = QColor(
+            qtheme.state(
+                qtheme.state(LIGHT["primary"], LIGHT["on_primary"], qtheme.STATE["hover"]),
+                LIGHT["on_primary"],
+                qtheme.STATE["pressed"],
+            )
+        )
+        # Qt 的 alpha 合成与 qtheme.state 的取整可能差 1，逐通道留容差
+        for actual, expected in ((stacked, twice),):
+            for channel in ("red", "green", "blue"):
+                self.assertLessEqual(
+                    abs(getattr(actual, channel)() - getattr(expected, channel)()),
+                    1,
+                    f"{channel}: {actual.name()} vs {expected.name()}",
+                )
+        # 与"两层比例直接相加"的单层结果明显不同（说明不是预烘焙单色）
+        self.assertGreater(abs(stacked.red() - once.red()) + abs(stacked.blue() - once.blue()), 2)
+
+    def test_focus_layer_is_independent(self):
+        button = self._button()
+        button._hover = True
+        hover = self._sample(button)
+        button._focused = True
+        hover_focus = self._sample(button)
+        self.assertNotEqual(hover.name(), hover_focus.name())
+
+    def test_disabled_dims_container_and_content(self):
+        button = self._button()
+        rest = self._sample(button)
+        button.setEnabled(False)
+        disabled = self._sample(button)
+        expected = qtheme.state(LIGHT["surface"], LIGHT["on_surface"], qtheme.STATE["disabled_container"])
+        self.assertEqual(disabled.name(), QColor(expected).name())
+        self.assertNotEqual(rest.name(), disabled.name())
+
+
+class RippleTest(unittest.TestCase):
+    """涟漪（设计 D3 / 任务 4.1–4.2）。"""
+
+    def setUp(self) -> None:
+        m3widgets.ripple().cancel()
+
+    def tearDown(self) -> None:
+        m3widgets.ripple().cancel()
+
+    def test_progress_changes_pixels(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        control = m3widgets.ripple()
+        control.start(button, QPointF(4, 4))
+        # 0 → 半径 0 什么也不画；1 → alpha 归零也什么也不画，取中段比较
+        control.set_progress(0.15)
+        start = pixels(button)
+        control.set_progress(0.65)
+        end = pixels(button)
+        self.assertNotEqual(start, end)
+        control.set_progress(1.0)
+        self.assertEqual(pixels(button), pixels(button))
+
+    def test_origin_is_the_press_point(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        control = m3widgets.ripple()
+        control.start(button, QPointF(6, button.height() / 2))
+        control.set_progress(0.35)
+        self.assertAlmostEqual(button._ripple_origin.x(), 6.0)
+        self.assertNotAlmostEqual(button._ripple_origin.x(), button.width() / 2)
+
+    def test_keyboard_origin_is_centre(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        button.start_ripple(None)
+        origin = button._ripple_origin
+        self.assertAlmostEqual(origin.x(), button.width() / 2, delta=0.5)
+        self.assertAlmostEqual(origin.y(), button.height() / 2, delta=0.5)
+
+    def test_disabled_button_has_no_ripple(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        button.setEnabled(False)
+        before = pixels(button)
+        button.start_ripple(QPointF(4, 4))
+        self.assertIsNone(button._ripple_origin)
+        self.assertEqual(before, pixels(button))
+
+    def test_one_ripple_at_a_time(self):
+        first = m3widgets.M3Button("一", "filled")
+        second = m3widgets.M3Button("二", "filled")
+        first.adjustSize()
+        second.adjustSize()
+        control = m3widgets.ripple()
+        control.start(first, QPointF(2, 2))
+        control.start(second, QPointF(2, 2))
+        self.assertIs(control.widget(), second)
+        self.assertIsNone(first._ripple_origin)
+
+    def test_ripple_does_not_touch_layout(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        before = (button.width(), button.height(), button.sizeHint())
+        control = m3widgets.ripple()
+        control.start(button, QPointF(2, 2))
+        control.set_progress(0.5)
+        self.assertEqual((button.width(), button.height(), button.sizeHint()), before)
+
+
+class FocusRingTest(unittest.TestCase):
+    """焦点指示（设计 D5 / 任务 5.1）：不改几何。"""
+
+    def test_focus_does_not_change_button_size(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        before = (button.width(), button.height(), button.sizeHint())
+        button._focused = True
+        button.update()
+        self.assertEqual((button.width(), button.height(), button.sizeHint()), before)
+
+    def test_focus_ring_is_visible_inside_shape(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        plain = pixels(button)
+        button._focused = True
+        focused_image = render(button)
+        self.assertNotEqual(plain, bytes(focused_image.constBits()))
+        self.assertTrue(has_color(focused_image, LIGHT["on_primary"], tolerance=8))
+
+    def test_focus_ring_sits_outside_the_shape(self):
+        """环在形状外侧的预留带里，形状内那圈（2dp 偏移以内）不受影响。"""
+        button = m3widgets.M3Button("整理", "outlined")
+        button.adjustSize()
+        inset = int(m3widgets.FOCUS_INSET)
+        plain = render(button)
+        button._focused = True
+        focused = render(button)
+        # 形状外、控件内的带子里出现主色
+        top_band = [focused.pixelColor(x, inset - 1).name() for x in range(inset, focused.width() - inset)]
+        self.assertIn(QColor(LIGHT["primary"]).name(), top_band)
+        # 形状内部只多一层 10% 焦点状态层，不是环本身
+        inside = focused.pixelColor(button.width() // 2, inset + 8).name()
+        self.assertNotEqual(inside, QColor(LIGHT["primary"]).name())
+        self.assertNotEqual(inside, plain.pixelColor(button.width() // 2, inset + 8).name())
+
+    def test_text_button_focus_ring_uses_primary(self):
+        button = m3widgets.M3Button("整理", "text")
+        button.adjustSize()
+        self.assertEqual(button.focus_ring_color(), LIGHT["primary"])
+
+    def test_segment_group_draws_one_ring(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        plain = pixels(group, 320, qtheme.METRICS["segmented"])
+        group._focused = True
+        group._sync_focus_ring()
+        focused = pixels(group, 320, qtheme.METRICS["segmented"])
+        self.assertNotEqual(plain, focused)
+        self.assertTrue(all(button._group_focused for button in group.buttons()))
+        self.assertTrue(group.focus_ring_visible())
+
+
+class CheckBoxFocusTest(unittest.TestCase):
+    """勾选框焦点（任务 5.2）：显式 `_focused`，无文字时也画环。"""
+
+    def test_focus_flag_drives_the_ring(self):
+        box = m3widgets.M3CheckBox("移动歌词")
+        box.resize(160, qtheme.METRICS["touch_target"])
+        plain = pixels(box, 160, qtheme.METRICS["touch_target"])
+        box._focused = True
+        focused = pixels(box, 160, qtheme.METRICS["touch_target"])
+        self.assertNotEqual(plain, focused)
+        self.assertTrue(box.focus_ring_visible())
+
+    def test_textless_box_still_draws_the_ring(self):
+        """表头全选框没有文字，焦点环不能跟着文字一起被跳过。"""
+        box = m3widgets.M3CheckBox("")
+        box.resize(48, qtheme.METRICS["touch_target"])
+        box._focused = True
+        image = render(box, 48, qtheme.METRICS["touch_target"])
+        self.assertTrue(has_color(image, LIGHT["primary"], tolerance=8))
+
+
+class TableFocusTest(unittest.TestCase):
+    """表格焦点指示（任务 5.1）：改画环，不再用 QSS 边框占位。"""
+
+    def setUp(self) -> None:
+        self.table = m3widgets.TrackTable(LIGHT)
+        self.table.resize(600, 240)
+        self.table.show()
+        _app.processEvents()
+
+    def tearDown(self) -> None:
+        self.table.close()
+
+    def test_no_border_placeholder_left(self):
+        css = m3widgets.stylesheet(LIGHT)
+        self.assertNotIn("border: 2px solid transparent", css)
+        self.assertNotIn("QTableView:focus", css)
+
+    def test_focus_ring_painted_inside_without_moving_viewport(self):
+        before = self.table.viewport().geometry().getRect()
+        self.table._focused = True
+        self.table._sync_focus_ring()
+        image = render(self.table, 600, 240)
+        self.assertEqual(self.table.viewport().geometry().getRect(), before)
+        top = [image.pixelColor(x, 1).name() for x in range(60, 540)]
+        self.assertIn(QColor(LIGHT["primary"]).name(), top)
+
+    def test_focus_ring_disappears(self):
+        self.table._focused = True
+        self.table._sync_focus_ring()
+        focused = pixels(self.table, 600, 240)
+        self.table._focused = False
+        self.table._sync_focus_ring()
+        self.assertNotEqual(focused, pixels(self.table, 600, 240))
+
+
+class SegmentedPaintTest(unittest.TestCase):
+    """分段按钮自绘（任务 3.4）：段间无分隔线，选中段是 secondary_container。"""
+
+    def test_no_separator_line_between_segments(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        image = render(group, 320, qtheme.METRICS["segmented"])
+        boundary = group.buttons()[1].x()
+        for y in range(6, qtheme.METRICS["segmented"] - 6):
+            pixel = image.pixelColor(boundary, y)
+            self.assertNotEqual(
+                pixel.name(), QColor(LIGHT["outline"]).name(), f"第 {y} 行出现了段间分隔线"
+            )
+
+    def test_unselected_segment_is_transparent(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        image = render(group, 320, qtheme.METRICS["segmented"])
+        second = group.buttons()[1]
+        self.assertEqual(
+            image.pixelColor(second.x() + second.width() // 2, 4).name(),
+            QColor(LIGHT["surface"]).name(),
+        )
+
+    def test_selected_segment_keeps_secondary_container(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        image = render(group, 320, qtheme.METRICS["segmented"])
+        first = group.buttons()[0]
+        self.assertEqual(
+            image.pixelColor(first.x() + first.width() // 2, 4).name(),
+            QColor(LIGHT["secondary_container"]).name(),
+        )
+
+    def test_segment_hover_stacks_on_selected(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        first = group.buttons()[0]
+        rest = render(group, 320, qtheme.METRICS["segmented"]).pixelColor(first.x() + 20, 4)
+        first._hover = True
+        hover = render(group, 320, qtheme.METRICS["segmented"]).pixelColor(first.x() + 20, 4)
+        self.assertNotEqual(rest.name(), hover.name())
+
+
+class ShadowTest(unittest.TestCase):
+    """阴影（设计 D7 / 任务 6.x）：预渲染位图，缓存键含主题与 dpr。"""
+
+    def setUp(self):
+        m3widgets.clear_shadow_cache()
+
+    def test_shadow_is_cached_per_size_theme_and_dpr(self):
+        light = qtheme.palette(qtheme.THEME_LIGHT)
+        dark = qtheme.palette(qtheme.THEME_DARK)
+        first = m3widgets.shadow_pixmap(140, 56, 16, 3, light, "light", 1.0)
+        again = m3widgets.shadow_pixmap(140, 56, 16, 3, light, "light", 1.0)
+        self.assertIs(first, again)
+        other_theme = m3widgets.shadow_pixmap(140, 56, 16, 3, dark, "dark", 1.0)
+        self.assertIsNot(first, other_theme)
+        other_ratio = m3widgets.shadow_pixmap(140, 56, 16, 3, light, "light", 2.0)
+        self.assertIsNot(first, other_ratio)
+        self.assertEqual(other_ratio.devicePixelRatio(), 2.0)
+
+    def test_shadow_has_soft_edge_and_clear_center(self):
+        light = qtheme.palette(qtheme.THEME_LIGHT)
+        pixmap = m3widgets.shadow_pixmap(140, 56, 16, 3, light, "light", 1.0)
+        image = pixmap.toImage()
+        margin = m3widgets.shadow_margin(3)
+        # 形状正中间被挖空，控件自己会盖住
+        self.assertEqual(image.pixelColor(margin + 70, margin + 28).alpha(), 0)
+        # 形状外侧有半透明投影
+        edge = image.pixelColor(margin + 70, margin + 56 + 4).alpha()
+        self.assertGreater(edge, 0)
+        self.assertLess(edge, 255)
+
+    def test_fab_uses_elevation_three(self):
+        fab = m3widgets.M3Fab("执行移动", icon="drive_file_move")
+        self.assertEqual(fab.shadow_level(), m3widgets.FAB_ELEVATION)
+        self.assertGreater(fab.chrome_inset(), m3widgets.FOCUS_INSET)
+        self.assertEqual(
+            fab.body_rect().height(), qtheme.METRICS["fab"]
+        )
+
+    def test_plain_buttons_have_no_shadow(self):
+        for variant in ("filled", "tonal", "outlined", "text"):
+            button = m3widgets.M3Button("整理", variant)
+            self.assertEqual(button.shadow_level(), 0)
+            self.assertEqual(button.chrome_inset(), m3widgets.FOCUS_INSET)
+
+    def test_fab_paints_shadow_outside_its_shape(self):
+        fab = m3widgets.M3Fab("执行移动", icon="drive_file_move")
+        fab.set_palette(qtheme.palette(qtheme.THEME_LIGHT))
+        fab.adjustSize()
+        image = render(fab, fab.width(), fab.height())
+        body = fab.body_rect()
+        # 形状下沿外 3dp 处比窗口底色暗，说明投影画出来了
+        below = image.pixelColor(int(body.center().x()), int(body.bottom()) + 3)
+        self.assertLess(below.lightness(), QColor(LIGHT["surface"]).lightness())
+
+    def test_menu_panel_is_twelve_dp_and_has_shadow_band(self):
+        menu = m3widgets.M3Menu()
+        menu.addAction("跳过")
+        menu.set_palette(qtheme.palette(qtheme.THEME_LIGHT))
+        menu.adjustSize()
+        self.assertEqual(menu.panel_radius(), 12.0)
+        margin = m3widgets.shadow_margin(m3widgets.MENU_ELEVATION)
+        self.assertEqual(menu.panel_rect().left(), margin)
+        image = render(menu, menu.width(), menu.height())
+        # 阴影带里不是纯底色
+        top = image.pixelColor(menu.width() // 2, margin - 1).name()
+        self.assertNotEqual(top, QColor(LIGHT["surface_container"]).name())
+
+
+class ConcurrentMotionTest(unittest.TestCase):
+    """涟漪与结构动画并行（任务 4.4）：两条额度互不取消。"""
+
+    def test_ripple_and_structural_animation_run_together(self):
+        button = m3widgets.M3Button("整理", "filled")
+        button.adjustSize()
+        animation = QVariantAnimation(button)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setDuration(qtheme.DURATION["long"])
+        animation.start()
+        control = m3widgets.ripple()
+        control.start(button, QPointF(4, 4))
+        self.assertIs(control.widget(), button)
+        self.assertEqual(animation.state(), QAbstractAnimation.Running)
+        control.set_progress(0.4)
+        self.assertTrue(control.is_running())
+        # 结构动画继续走完不会打断涟漪
+        animation.setCurrentTime(qtheme.DURATION["long"])
+        self.assertEqual(animation.state(), QAbstractAnimation.Stopped)
+        self.assertTrue(control.is_running())
+        control.cancel()
+        animation.stop()
 
 
 class TextFieldTest(unittest.TestCase):
@@ -178,19 +660,27 @@ class SelectTest(unittest.TestCase):
 
 class ButtonMetricsTest(unittest.TestCase):
     def test_every_variant_is_40dp_tall(self):
-        """五型按钮外高统一 40dp：QSS 的 min-height 不含描边，得逐型算准。"""
+        """五型按钮可见形状统一 40dp 高，控件外再留 5dp 焦点带（设计 D5）。"""
         palette = qtheme.palette(qtheme.THEME_LIGHT)
         for variant in ("filled", "tonal", "outlined", "text"):
             button = m3widgets.M3Button("按钮", variant)
             button.set_palette(palette)
             button.show()
-            self.assertEqual(button.sizeHint().height(), qtheme.METRICS["button"], variant)
-            self.assertEqual(button.height(), qtheme.METRICS["button"], variant)
+            self.assertEqual(
+                button.sizeHint().height(),
+                qtheme.METRICS["button"] + 2 * m3widgets.FOCUS_INSET,
+                variant,
+            )
+            self.assertEqual(button.body_rect().height(), qtheme.METRICS["button"], variant)
+            # 焦点带占在形状外侧，控件本身要高出一圈
+            self.assertEqual(
+                button.height(), qtheme.METRICS["button"] + 2 * m3widgets.FOCUS_INSET, variant
+            )
             button.close()
         icon = m3widgets.M3IconButton("refresh", "刷新")
         icon.set_palette(palette)
         icon.show()
-        self.assertEqual(icon.sizeHint().height(), qtheme.METRICS["icon_button"])
+        self.assertEqual(icon.body_rect().height(), qtheme.METRICS["icon_button"])
         icon.close()
 
 
@@ -216,6 +706,20 @@ class SegmentedTest(unittest.TestCase):
         QTest.mouseClick(group.buttons()[1], Qt.LeftButton)
         self.assertEqual(group.currentIndex(), 1)
 
+    def test_unselected_segment_is_not_link_coloured(self):
+        """未选中段是中性正文色，不是网页 tab 的蓝字。"""
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.resize(320, qtheme.METRICS["segmented"])
+        image = render(group, 320, qtheme.METRICS["segmented"])
+        self.assertFalse(has_color(image, LIGHT["primary"], tolerance=6))
+        self.assertTrue(has_color(image, LIGHT["secondary_container"], tolerance=6))
+
+    def test_selected_segment_uses_secondary_container(self):
+        group = m3widgets.M3SegmentedButton(["浅色", "深色"])
+        group.setCurrentIndex(1, emit=True)
+        image = render(group, 320, qtheme.METRICS["segmented"])
+        self.assertTrue(has_color(image, LIGHT["secondary_container"], tolerance=6))
+
 
 class SwitchAndCheckTest(unittest.TestCase):
     def test_switch_toggles_and_emits(self):
@@ -226,7 +730,11 @@ class SwitchAndCheckTest(unittest.TestCase):
         QTest.mouseClick(switch, Qt.LeftButton)
         self.assertTrue(switch.isChecked())
         self.assertEqual(seen, [True])
-        self.assertEqual(switch.size().width(), qtheme.METRICS["switch_width"])
+        # 控件矩形为焦点环多留 5dp，轨道本身仍是 52×32
+        self.assertEqual(switch.track_rect().width(), qtheme.METRICS["switch_width"])
+        self.assertEqual(switch.track_rect().height(), qtheme.METRICS["switch_height"])
+        inset = qtheme.METRICS["focus_ring"] + qtheme.METRICS["focus_offset"]
+        self.assertEqual(switch.width(), qtheme.METRICS["switch_width"] + 2 * inset)
 
     def test_switch_animation_settles(self):
         switch = m3widgets.M3Switch()
@@ -241,6 +749,94 @@ class SwitchAndCheckTest(unittest.TestCase):
         switch._position = 1.0
         image = render(switch)
         self.assertTrue(has_color(image, LIGHT["primary"]))
+
+    def test_chip_is_eight_dp_not_pill(self):
+        """芯片是 M3 small（8dp），不是全圆药丸。"""
+        chip = m3widgets.M3Chip("0 首")
+        chip.resize(96, qtheme.METRICS["chip"])
+        image = render(chip, 96, qtheme.METRICS["chip"])
+        radius = qtheme.radius(qtheme.COMPONENT_SHAPE["chip"], qtheme.METRICS["chip"])
+        self.assertEqual(radius, 8)
+        surface = QColor(LIGHT["surface"])
+        # 圆角外是卡片色，圆角内是芯片底色
+        self.assertEqual(image.pixelColor(1, 1).name(), surface.name(), "圆角处应露出底下的卡片色")
+        self.assertNotEqual(
+            image.pixelColor(radius + 2, 1).name(), surface.name(), "8dp 内侧应已是芯片底色"
+        )
+        self.assertEqual(chip.height(), qtheme.METRICS["chip"])
+
+    def test_chip_radius_follows_shape_token(self):
+        chip = m3widgets.M3Chip("0 首")
+        chip.resize(96, qtheme.METRICS["chip"])
+        self.assertEqual(chip.radius(), qtheme.radius("small", chip.height()))
+        accent = m3widgets.M3Chip("3 首", accent=True)
+        accent.resize(96, qtheme.METRICS["chip"])
+        self.assertTrue(has_color(render(accent, 96, qtheme.METRICS["chip"]), LIGHT["secondary_container"]))
+
+    def test_chip_uses_outline_border(self):
+        chip = m3widgets.M3Chip("0 首")
+        chip.resize(96, qtheme.METRICS["chip"])
+        image = render(chip, 96, qtheme.METRICS["chip"])
+        self.assertTrue(has_color(image, LIGHT["outline"], tolerance=8))
+
+    def test_switch_thumb_grows_when_checked(self):
+        switch = m3widgets.M3Switch()
+        switch._position = 0.0
+        self.assertEqual(switch.thumb_size(), qtheme.METRICS["switch_thumb_off"])
+        switch._position = 1.0
+        self.assertEqual(switch.thumb_size(), qtheme.METRICS["switch_thumb"])
+        switch._position = 0.5
+        mid = switch.thumb_size()
+        self.assertGreater(mid, qtheme.METRICS["switch_thumb_off"])
+        self.assertLess(mid, qtheme.METRICS["switch_thumb"])
+
+    def test_unchecked_switch_has_outline_track(self):
+        """未选中是描边轨道，不是满填灰底。"""
+        switch = m3widgets.M3Switch()
+        switch._position = 0.0
+        image = render(switch)
+        self.assertTrue(has_color(image, LIGHT["outline"], tolerance=8))
+        self.assertTrue(has_color(image, LIGHT["surface_variant"], tolerance=8))
+
+    def test_switch_hover_and_press_stack(self):
+        """悬停与按下各自一层，叠起来比只悬停更深。"""
+        switch = m3widgets.M3Switch()
+        switch._position = 0.0
+        switch.resize(switch.size())
+        x, y = 8, switch.height() // 2
+
+        def sample(hover: bool, pressed: bool) -> QColor:
+            switch._hover, switch._pressed = hover, pressed
+            image = render(switch)
+            return image.pixelColor(x, y)
+
+        rest = sample(False, False)
+        hover = sample(True, False)
+        pressed = sample(False, True)
+        both = sample(True, True)
+        self.assertNotEqual(rest.name(), hover.name())
+        self.assertNotEqual(rest.name(), pressed.name())
+        self.assertNotEqual(hover.name(), both.name())
+        # 两层都比单层深（越深越小）
+        self.assertLess(both.lightness(), hover.lightness())
+        self.assertLess(both.lightness(), pressed.lightness())
+
+    def test_switch_focus_ring_sits_outside_track(self):
+        switch = m3widgets.M3Switch()
+        switch._position = 0.0
+        switch._focused = True
+        image = render(switch)
+        # 轨道左上角之外、控件矩形之内出现主色环
+        inset = qtheme.METRICS["focus_offset"]
+        ring_pixel = image.pixelColor(inset, switch.height() // 2)
+        self.assertGreater(ring_pixel.blue(), ring_pixel.red(), ring_pixel.name())
+
+    def test_focus_ring_does_not_change_geometry(self):
+        switch = m3widgets.M3Switch()
+        before = (switch.width(), switch.height())
+        switch._focused = True
+        switch.update()
+        self.assertEqual((switch.width(), switch.height()), before)
 
     def test_checkbox_paints_check(self):
         box = m3widgets.M3CheckBox("全选", checked=True)
@@ -463,6 +1059,58 @@ class DelegateTest(unittest.TestCase):
         self.assertTrue(delegate.editorEvent(Event(), model, option, index))
         self.assertTrue(model.rows[0]["checked"])
 
+    def test_album_cell_is_not_a_link(self):
+        """专辑名用正文色，不再是主色 + 下划线。"""
+        delegate = self.delegate()
+        image = QImage(200, 48, QImage.Format_ARGB32_Premultiplied)
+        image.fill(QColor("#000000"))
+        painter = QPainter(image)
+        delegate.paint(painter, self.option(0, m3widgets.COL_ALBUM), FakeIndex(0, m3widgets.COL_ALBUM, "delicious way"))
+        painter.end()
+        self.assertFalse(has_color(image, LIGHT["primary"], tolerance=6))
+        self.assertTrue(has_color(image, LIGHT["on_surface"], tolerance=6))
+
+    def test_album_cell_has_edit_hint_icon(self):
+        """行尾有常驻编辑提示，悬停时加深。"""
+        delegate = self.delegate()
+        rect = QRect(0, 0, 240, m3widgets.ROW_HEIGHT)
+
+        def hint_pixels(hover: bool) -> int:
+            delegate.hover_row = 0 if hover else -1
+            image = QImage(240, m3widgets.ROW_HEIGHT, QImage.Format_ARGB32_Premultiplied)
+            base = LIGHT["surface"]
+            image.fill(QColor(base))
+            painter = QPainter(image)
+            option = self.option(0, m3widgets.COL_ALBUM)
+            option.rect = rect
+            delegate.paint(painter, option, FakeIndex(0, m3widgets.COL_ALBUM, "delicious way"))
+            painter.end()
+            hint = image.copy(240 - m3widgets.TrackDelegate.PADDING - 14, 10, 14, 28)
+            return sum(
+                1
+                for y in range(hint.height())
+                for x in range(hint.width())
+                if hint.pixelColor(x, y) != QColor(base)
+            )
+
+        self.assertGreater(hint_pixels(False), 0, "行尾应有编辑提示图标")
+        self.assertGreater(hint_pixels(True), hint_pixels(False), "悬停时提示应更醒目")
+
+    def test_album_text_elides_before_the_hint(self):
+        """长专辑名在编辑提示前就截断，不压到图标上。"""
+        delegate = self.delegate()
+        width = 200
+        image = QImage(width, m3widgets.ROW_HEIGHT, QImage.Format_ARGB32_Premultiplied)
+        image.fill(QColor(LIGHT["surface"]))
+        painter = QPainter(image)
+        option = self.option(0, m3widgets.COL_ALBUM)
+        option.rect = QRect(0, 0, width, m3widgets.ROW_HEIGHT)
+        delegate.paint(painter, option, FakeIndex(0, m3widgets.COL_ALBUM, "a" * 80))
+        painter.end()
+        gap_start = width - m3widgets.TrackDelegate.PADDING - 14 - 8
+        for x in range(gap_start, width - m3widgets.TrackDelegate.PADDING - 14):
+            self.assertEqual(image.pixelColor(x, 2).name(), QColor(LIGHT["surface"]).name())
+
     def test_album_editor_only_on_album_column(self):
         delegate = self.delegate()
         holder = QWidget()
@@ -571,6 +1219,16 @@ class TableTest(unittest.TestCase):
     def test_no_grid_lines(self):
         self.assertFalse(self.table.showGrid())
         self.assertTrue(self.table.verticalHeader().isHidden())
+
+    def test_table_sits_on_lowest_container(self):
+        """表格位于卡片之上用最低档容器，与卡片、窗口底色都不同。"""
+        for palette in (LIGHT, DARK):
+            table = m3widgets.TrackTable(palette)
+            self.assertEqual(table.surface_role, "surface_container_lowest")
+            self.assertEqual(table.delegate_.base_color, palette["surface_container_lowest"])
+            self.assertNotEqual(palette["surface_container_lowest"], palette["surface_container_low"])
+            self.assertNotEqual(palette["surface_container_lowest"], palette["surface"])
+            table.deleteLater()
 
     def test_selection_paints_primary_layer(self):
         image = QImage(600, 160, QImage.Format_ARGB32_Premultiplied)

@@ -114,12 +114,13 @@ def _probe() -> int:
     # 逻辑尺寸不该被二次放大
     assert win.app_bar.height() == 64, win.app_bar.height()
     assert win.bottom_bar.height() == 80, win.bottom_bar.height()
-    assert win.fab.height() == 56, win.fab.height()
+    # FAB 可见形状 56dp，控件含 5dp 焦点带（设计 D5）
+    assert win.fab.body_rect().height() == 56, win.fab.body_rect().height()
     row_height = win.table.verticalHeader().defaultSectionSize()
     assert row_height == m3widgets.ROW_HEIGHT, row_height
     # 行高是 48 的整数倍时才谈得上"行不糊"
     for widget in (win.pick_btn, win.scan_btn):
-        assert widget.height() == 40, (widget, widget.height())
+        assert widget.body_rect().height() == 40, (widget, widget.body_rect().height())
 
     # 图标按设备像素比出图：20dp -> 30px，圆角本身还是逻辑值
     pixmap = qicons.pixmap("refresh", 20, "#000000", scale)

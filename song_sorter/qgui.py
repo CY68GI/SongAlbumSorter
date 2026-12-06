@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QMenu,
     QScrollArea,
     QSizePolicy,
     QStackedLayout,
@@ -60,8 +59,9 @@ CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "SongAlbumSorter"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 BANNER_SECONDS = 6
-FAB_MARGIN = 16
-FAB_CLEARANCE = 88
+FAB_MARGIN = 16  # 可见形状到内容区边缘的距离；焦点带与阴影留白另算
+# 底部留白要同时容纳 FAB 的可见形状与它的阴影
+FAB_CLEARANCE = qtheme.METRICS["fab"] + FAB_MARGIN + 16
 
 
 class TrackTableModel(QAbstractTableModel):
@@ -231,6 +231,7 @@ class MainWindow(QMainWindow):
 
         self.app_bar = self._build_app_bar()
         self.root.addWidget(self.app_bar)
+        self._app_bar_scrolled = False
 
         self.progress = m3widgets.M3LinearProgress(central)
         self.progress.hide()
@@ -257,6 +258,7 @@ class MainWindow(QMainWindow):
         self.top_layout.addWidget(self.options_card)
         self.top_layout.addStretch(1)
         self.top_scroll.setWidget(self.top_cards)
+        self.top_scroll.verticalScrollBar().valueChanged.connect(self._sync_app_bar)
 
         self.results_card = self._build_results_card()
         self.content_layout.addWidget(self.top_scroll, 0)
@@ -284,9 +286,9 @@ class MainWindow(QMainWindow):
         self.app_icon = QLabel()
         self.app_icon.setFixedSize(32, 32)
         row.addWidget(self.app_icon)
-        title = QLabel(APP_TITLE)
-        title.setObjectName("titleLarge")
-        row.addWidget(title)
+        self.app_title = QLabel(APP_TITLE)
+        self.app_title.setObjectName("titleLarge")
+        row.addWidget(self.app_title)
         version = QLabel(f"v{__version__}")
         version.setObjectName("bodySmall")
         row.addWidget(version, 0, Qt.AlignVCenter)
@@ -332,16 +334,11 @@ class MainWindow(QMainWindow):
         self.options_grid.setHorizontalSpacing(12)
         self.options_grid.setVerticalSpacing(12)
 
-        self.structure_block = QWidget()
-        block = QVBoxLayout(self.structure_block)
-        block.setContentsMargins(0, 0, 0, 0)
-        block.setSpacing(4)
-        caption = QLabel("目录结构")
-        caption.setObjectName("bodySmall")
-        block.addWidget(caption)
-        self.structure_box = m3widgets.M3SegmentedButton(list(STRUCTURE_LABELS.values()))
+        self.structure_block = m3widgets.M3Labeled(
+            "目录结构", m3widgets.M3SegmentedButton(list(STRUCTURE_LABELS.values()))
+        )
+        self.structure_box = self.structure_block.child
         self.structure_box.currentIndexChanged.connect(lambda _i: self.refresh())
-        block.addWidget(self.structure_box)
 
         self.conflict_box = m3widgets.M3Select("同名冲突", list(CONFLICT_LABELS.values()))
         self.conflict_box.currentIndexChanged.connect(lambda _i: self.refresh())
@@ -352,17 +349,9 @@ class MainWindow(QMainWindow):
         self.batch_edit.setFixedWidth(180)
         self.batch_edit.returnPressed.connect(self._on_batch_commit)
 
-        self.lyrics_block = QWidget()
-        lyrics_row = QHBoxLayout(self.lyrics_block)
-        lyrics_row.setContentsMargins(0, 0, 0, 0)
-        lyrics_row.setSpacing(8)
-        lyrics_caption = QLabel("移动歌词")
-        lyrics_caption.setObjectName("bodyMedium")
-        lyrics_row.addWidget(lyrics_caption)
-        self.lyrics_switch = m3widgets.M3Switch(checked=True)
+        self.lyrics_block = m3widgets.M3Labeled("移动歌词", m3widgets.M3Switch(checked=True))
+        self.lyrics_switch = self.lyrics_block.child
         self.lyrics_switch.toggled.connect(lambda _c: self.refresh())
-        lyrics_row.addWidget(self.lyrics_switch)
-        lyrics_row.addStretch(1)
 
         card.body.addLayout(self.options_grid)
         return card
@@ -377,18 +366,18 @@ class MainWindow(QMainWindow):
         self.count_chip = m3widgets.M3Chip("0 首")
         header.addWidget(self.count_chip)
         header.addStretch(1)
-        self.select_all = m3widgets.M3CheckBox("全选")
-        self.select_all.toggled.connect(self._on_select_all)
-        header.addWidget(self.select_all)
         card.body.addLayout(header)
 
         self.model = TrackTableModel()
         self.model.dataChanged.connect(self._on_model_changed)
         self.model.albumEdited.connect(lambda _row: self.refresh())
 
-        self.table = m3widgets.TrackTable(self.palette, surface_role="surface_container_low")
+        self.table = m3widgets.TrackTable(self.palette)
         self.table.setModel(self.model)
         self.table.setMinimumHeight(132)
+        # 全选框在表头首列（与行首勾选框同轴），逻辑仍归主窗口
+        self.select_all = self.table.select_all_widget()
+        self.table.select_all_toggled.connect(self._on_select_all)
 
         self.empty_label = QLabel("")
         self.empty_label.setObjectName("bodyMedium")
@@ -421,6 +410,24 @@ class MainWindow(QMainWindow):
         self.records_text_btn.clicked.connect(self.open_records)
         row.addWidget(self.records_text_btn)
         return bar
+
+    # ---------- 应用栏随滚动变色 ----------
+
+    def _sync_app_bar(self, *_args) -> None:
+        """内容一旦滚动就把应用栏升到 surface_container，回到顶部再降回。"""
+        scrolled = self.top_scroll.verticalScrollBar().value() > 0
+        if scrolled == self._app_bar_scrolled:
+            return
+        self._app_bar_scrolled = scrolled
+        self.app_bar.setProperty("scrolled", "true" if scrolled else "false")
+        # 动态属性变了要重新求值样式表
+        style = self.app_bar.style()
+        style.unpolish(self.app_bar)
+        style.polish(self.app_bar)
+        self.app_bar.update()
+
+    def app_bar_scrolled(self) -> bool:
+        return self._app_bar_scrolled
 
     def _set_tab_order(self) -> None:
         """Tab 顺序跟着眼睛走：路径 -> 扫描 -> 选项 -> 表格 -> 主操作 -> 应用栏。"""
@@ -508,8 +515,10 @@ class MainWindow(QMainWindow):
         width = self.content.width()
         height = self.content.height()
         self.fab.adjustSize()
-        fab_x = max(self.pad, width - self.fab.width() - FAB_MARGIN)
-        fab_y = max(0, height - self.fab.height() - FAB_MARGIN)
+        # 控件矩形含焦点带与阴影留白，可见形状要按 chrome 让回去
+        chrome = int(self.fab.chrome_inset())
+        fab_x = max(self.pad, width - self.fab.width() - FAB_MARGIN + chrome)
+        fab_y = max(0, height - self.fab.height() - FAB_MARGIN + chrome)
         self.fab.move(fab_x, fab_y)
 
         available = max(240, width - 2 * self.pad - self.fab.width() - 32)
@@ -541,7 +550,7 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(m3widgets.stylesheet(self.palette))
-        self.table.set_palette(self.palette, "surface_container_low")
+        self.table.set_palette(self.palette)
         for widget in self.findChildren(QWidget):
             setter = getattr(widget, "set_palette", None)
             if callable(setter) and widget is not self.table:
@@ -606,7 +615,8 @@ class MainWindow(QMainWindow):
     # ---------- 更多菜单 ----------
 
     def _open_more(self) -> None:
-        menu = QMenu(self)
+        menu = m3widgets.M3Menu(self)
+        menu.set_palette(qtheme.palette(self.theme_name))
         about = menu.addAction("关于专辑整理器")
         about.triggered.connect(self._show_about)
         reveal = menu.addAction("打开记录文件夹")
@@ -806,6 +816,7 @@ class MainWindow(QMainWindow):
         self._update_footer()
 
     def _on_select_all(self, checked: bool) -> None:
+        # 表头全选框只发“用户点了”，回填状态时不要再触发一次
         for item in self.items:
             item.enabled = bool(checked)
         if self.items:
@@ -831,8 +842,7 @@ class MainWindow(QMainWindow):
         self.count_chip.setText(f"{stats['total']} 首")
 
         all_on = bool(self.items) and all(i.enabled for i in self.items)
-        self.select_all.setChecked(all_on)
-        self.select_all.setEnabled(bool(self.items) and not self.busy)
+        self.table.set_select_all(all_on, enabled=bool(self.items) and not self.busy)
 
         can_apply = any(i.enabled and i.status == STATUS_MOVE for i in self.items) and not self.busy
         self.apply_btn_enabled = can_apply

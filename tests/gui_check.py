@@ -28,6 +28,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from song_sorter import qtheme
+from song_sorter import qgui
 from song_sorter.qgui import CONFIG_FILE, MainWindow
 
 
@@ -103,8 +104,24 @@ def main(folder: str) -> int:
     assert win.app_bar.height() == qtheme.METRICS["app_bar"], win.app_bar.height()
     assert win.bottom_bar.height() == qtheme.METRICS["bottom_app_bar"]
     assert win.fab.parent() is win.content and win.fab.isVisible()
-    assert win.fab.y() + win.fab.height() <= win.content.height()
+    # 控件矩形含焦点带与阴影留白，可见形状（body_rect）才是要落在内容区里的那块
+    assert win.fab.y() + win.fab.body_rect().bottom() <= win.content.height()
+    assert win.content.height() - (win.fab.y() + win.fab.body_rect().bottom()) == qgui.FAB_MARGIN
     checks.append("[0b] 应用栏 64dp、底栏 80dp、FAB 浮于内容区内")
+
+    # [0c] Tab 遍历顺序与改前一致（焦点环改造不该动键盘走位）
+    order = []
+    win.pick_btn.setFocus()
+    pump(app, 0.05)
+    for _ in range(6):
+        win.focusNextChild()
+        pump(app, 0.02)
+        order.append(QApplication.focusWidget())
+    assert order[0] is win.scan_btn, order[0]
+    assert order[1] is win.structure_box, order[1]
+    assert order[2] is win.conflict_box, order[2]
+    assert order[3] is win.unknown_box, order[3]
+    checks.append("[0c] Tab 顺序：选择 → 扫描 → 目录结构 → 同名冲突 → 无专辑标签")
 
     # [1] 扫描
     win.folder_edit.setText(str(source))

@@ -156,6 +156,20 @@ SHAPES = {
     "full": -1,
 }
 
+# 组件 → 形状档位。半径一律从这里取，各处不再写死数字。
+COMPONENT_SHAPE = {
+    "text_field": "extra_small",
+    "snackbar": "extra_small",
+    "menu": "medium",  # 12dp：弹出菜单比芯片更"厚"，靠更大圆角区分层级
+    "chip": "small",
+    "card": "medium",
+    "fab": "large",
+    "dialog": "extra_large",
+    "button": "full",
+    "icon_button": "full",
+    "segmented": "full",
+}
+
 # ---------------------------------------------------------------- 高度
 
 # M3 elevation 档位 0–5 对应的 surface-tint 叠加比例。
@@ -188,6 +202,7 @@ STATE = {
     "focus": 0.10,
     "pressed": 0.10,
     "dragged": 0.16,
+    "ripple": 0.12,
     "disabled_content": 0.38,
     "disabled_container": 0.12,
 }
@@ -209,7 +224,14 @@ METRICS = {
     "switch_width": 52,
     "switch_height": 32,
     "switch_thumb": 24,
+    "switch_thumb_off": 16,
+    "switch_track_border": 2,
+    "checkbox": 18,
     "chip": 32,
+    "scrollbar": 4,
+    "scrollbar_hover": 8,
+    "focus_ring": 3,
+    "focus_offset": 2,
     "fab": 56,
     "row": 48,
     "row_two_line": 56,
