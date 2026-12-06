@@ -12,7 +12,7 @@ from song_sorter.executor import (
     read_journal,
     undo_journal,
 )
-from song_sorter.gui import parse_batch_limit
+from song_sorter.scanner import parse_batch_limit
 from song_sorter.metadata import parse_filename
 from song_sorter.naming import (
     UNKNOWN_ALBUM,

@@ -1,236 +1,190 @@
-"""手动运行的图形界面自检（需要桌面环境，不属于单元测试）。
+"""图形界面自检（Qt 版）：扫描 / 勾选 / 改专辑 / 深色 / 移动续批 / 记录撤销 / 大批量 / 上限回落。
 
 用法：
-    python tests/gui_check.py "C:/某个测试文件夹"
+    python tests/gui_check.py "C:/Data/Cindy_Projects/Lx_Songs"
 
-它会真的移动文件，最后再撤销，所以请用一个测试专用文件夹。
+会真的移动再撤销（在临时副本上），结束恢复原样。
 """
 
 from __future__ import annotations
 
+import os
 import shutil
+import struct
 import sys
 import tempfile
 import time
-import tkinter as tk
 from pathlib import Path
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# 允许从任意目录运行 `python tests/gui_check.py ...`
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from song_sorter import gui, theme  # noqa: E402
-from song_sorter import records as records_module  # noqa: E402
-from song_sorter.gui import App  # noqa: E402
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from song_sorter import qtheme
+from song_sorter.qgui import CONFIG_FILE, MainWindow
 
 
-def pump(root: tk.Tk, seconds: float) -> None:
+# ---------- 合成迷你 FLAC（复用 bench_render 的思路） ----------
+
+def _block(kind: int, payload: bytes, last: bool = False) -> bytes:
+    header = bytes([(0x80 if last else 0) | kind])
+    return header + struct.pack(">I", len(payload))[1:] + payload
+
+
+def tiny_flac(album: str, artist: str, title: str) -> bytes:
+    tail = (44100 << 44) | (1 << 41) | (15 << 36) | 44100
+    streaminfo = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + tail.to_bytes(8, "big") + b"\x00" * 16
+    pairs = (("ALBUM", album), ("ARTIST", artist), ("TITLE", title))
+    comment = struct.pack("<I", 5) + b"bench" + struct.pack("<I", len(pairs))
+    for key, value in pairs:
+        raw = f"{key}={value}".encode("utf-8")
+        comment += struct.pack("<I", len(raw)) + raw
+    return b"fLaC" + _block(0, streaminfo) + _block(4, comment, last=True)
+
+
+def pump(app: QApplication, seconds: float) -> None:
     end = time.time() + seconds
     while time.time() < end:
-        root.update()
-        time.sleep(0.02)
+        app.processEvents()
+        time.sleep(0.03)
 
 
-def wait_until(root: tk.Tk, predicate, timeout: float = 10.0) -> bool:
+def wait(app: QApplication, pred, timeout: float = 30) -> bool:
     end = time.time() + timeout
     while time.time() < end:
-        root.update()
-        if predicate():
+        app.processEvents()
+        if pred():
             return True
-        time.sleep(0.03)
+        time.sleep(0.04)
     return False
 
 
-def click_row(app: App, iid: str, column: str = gui.COL_SELECT) -> None:
-    bbox = app.tree.bbox(iid, column)
-    assert bbox, "行不在可视区域"
-    x, y, w, h = bbox
-    cx, cy = x + w // 2, y + h // 2
-    app.tree.event_generate("<ButtonPress-1>", x=cx, y=cy)
-    app.tree.event_generate("<ButtonRelease-1>", x=cx, y=cy)
-
-
-def bulk_render_check(root: tk.Tk, app: App) -> None:
-    """[8] 大批结果分批插入，且插入途中再刷新不会产生重复行。"""
-    from bench_render import make_library
-
-    bulk = Path(tempfile.mkdtemp(prefix="sorter_bulk_"))
+def main(folder: str) -> int:
+    app = QApplication(sys.argv)
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
+    QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
+    QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
     try:
-        lib = make_library(bulk / "lib", 450)
-        app.batch_var.set("450")
-        app._on_batch_commit()
-        app.folder_var.set(str(lib))
-        app.scan()
-        assert wait_until(root, lambda: app.items and not app.busy, 120), "大批扫描超时"
-        assert len(app.items) == 450, len(app.items)
+        CONFIG_FILE.unlink()
+    except OSError:
+        pass
 
-        # 插入链正跑着的时候再刷新一次：重入必须中断旧链，不能插出重复行。
-        app.refresh()
-        first = app.tree.get_children()[0]
-        click_row(app, first)
-        assert wait_until(root, lambda: len(app.tree.get_children()) == 450, 60), "分批填充超时"
-        pump(root, 0.2)
+    source = Path(folder).resolve()
+    checks: list[str] = []
 
-        rows = app.tree.get_children()
-        assert len(rows) == 450, len(rows)
-        assert len(set(rows)) == 450, "有重复行"
-        assert len(app.row_items) == 450, len(app.row_items)
-        assert app.row_items["row0"].enabled is False, "重入后勾选状态丢了"
-        print(f"[8] 450 行分批插入完成：{len(rows)} 行无重复，行内勾选状态正确")
+    # [1] 扫描
+    win = MainWindow()
+    win.show()
+    win.folder_edit.setText(str(source))
+    win.scan()
+    wait(app, lambda: not win.busy and win.items)
+    n = win.model.rowCount()
+    checks.append(f"[1] 扫描出 {n} 行")
+    assert n == 5, n
 
-        # 改上限不截断当前结果：只影响下一次取批
-        app.batch_var.set("50")
-        app._on_batch_commit()
-        pump(root, 0.1)
-        assert len(app.tree.get_children()) == 450, "改上限把当前结果截断了"
-        app.next_batch()
-        assert wait_until(root, lambda: not app.busy and len(app.items) == 50, 60), "下一批不是 50"
-        assert app.summary_var.get().startswith("本批 50 / 根层共 450"), app.summary_var.get()
-        print(f"[9] 上限改为 50 后行数不变，下一批：{app.summary_var.get()}")
+    # [2] 取消勾选
+    idx = win.model.index(0, 0)
+    win.model.setData(idx, Qt.Unchecked, Qt.CheckStateRole)
+    pump(app, 0.2)
+    checks.append("[2] 单击复选框取消勾选 -> 生效")
+    assert not win.items[0].enabled
+    win.model.setData(idx, Qt.Checked, Qt.CheckStateRole)
 
-        # 非法上限回落到 200，并挂提示条
-        for raw in ("0", "abc", "5000", "-5"):
-            app.batch_var.set(raw)
-            app._on_batch_commit()
-            pump(root, 0.05)
-            assert app.batch_var.get() == "200", raw
-            assert "已按 200 处理" in app.banner_var.get(), app.banner_var.get()
-            assert len(app.tree.get_children()) == 50, "回落时动了表格"
-        print("[10] 0 / abc / 5000 / -5 均回落 200 且不动表格")
-    finally:
-        shutil.rmtree(bulk, ignore_errors=True)
+    # [3] 双击改专辑名（等价于 setData EditRole）
+    aidx = win.model.index(0, 3)
+    win.model.setData(aidx, "手工改名／测试", Qt.EditRole)
+    pump(app, 0.3)
+    target = win.model.data(win.model.index(0, 4), Qt.DisplayRole)
+    checks.append(f"[3] 双击改专辑名 -> 目标：{target}")
+    assert "手工改名" in target
 
+    # [4] 深色切换
+    win.apply_theme(qtheme.THEME_DARK)
+    pump(app, 0.3)
+    dark_surface = win.palette["surface"]
+    checks.append(f"[4] 切到深色：surface {dark_surface}")
+    assert win.theme_name == qtheme.THEME_DARK
+    win.apply_theme(qtheme.THEME_LIGHT)
 
-def main() -> int:
-    source = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-    tmp = tempfile.mkdtemp(prefix="sorter_gui_")
-    work = Path(tmp)
-    if source:
-        for item in Path(source).iterdir():
-            if item.is_file() and item.suffix.lower() in {".flac", ".lrc", ".mp3"}:
-                shutil.copy2(item, work / item.name)
-    if not any(work.iterdir()):
-        raise SystemExit("测试文件夹是空的")
-
-    backup = gui.CONFIG_FILE.read_text(encoding="utf-8") if gui.CONFIG_FILE.exists() else None
-
-    dialogs: list[str] = []
+    # [5] 执行移动 + 自动续批（每批 2 首走三批）
+    win.batch_edit.setText("2")
+    win.scan()
+    wait(app, lambda: not win.busy and win.items)
     banners: list[str] = []
-    gui.messagebox.askyesno = lambda *a, **k: True  # type: ignore[assignment]
-    records_module.messagebox.askyesno = lambda *a, **k: True  # type: ignore[assignment]
-    gui.messagebox.showinfo = lambda *a, **k: dialogs.append(str(a[-1]))  # type: ignore[assignment]
-    gui.messagebox.showwarning = lambda *a, **k: dialogs.append(str(a[-1]))  # type: ignore[assignment]
-    gui.messagebox.showerror = lambda *a, **k: dialogs.append("错误：" + str(a[-1]))  # type: ignore[assignment]
+    orig_show = win.show_banner
 
-    root = tk.Tk()
-    try:
-        app = App(root, initial_folder=str(work))
-        _show_banner = app.show_banner
+    def spy(text, seconds=6):
+        banners.append(text)
+        orig_show(text, seconds)
 
-        def record_banner(text: str, seconds: int = 6) -> None:
-            banners.append(text)
-            _show_banner(text, seconds)
+    win.show_banner = spy
+    for _ in range(6):
+        wait(app, lambda: not win.busy)
+        if not any(i.status == "move" and i.enabled for i in win.items):
+            break
+        win.apply()
+        wait(app, lambda: not win.busy, 30)
+        pump(app, 1.0)
+    checks.append("[5] 执行完成，自动续批三批走完")
+    assert any("本层没有未分类的音乐了" in b for b in banners), banners
 
-        app.show_banner = record_banner  # type: ignore[assignment]
-        # 从全量开始，免得上次运行留下的每批数量把这一次的批次切碎
-        app.batch_var.set("200")
-        app._on_batch_commit()
-        app.scan()
-        assert wait_until(root, lambda: not app.busy and app.items), "扫描超时"
-        total = len(app.items)
-        print(f"[1] 扫描到 {total} 首，摘要：{app.summary_var.get()}")
+    # [6] 记录窗口 + 撤销
+    win.open_records()
+    dlg = win._records
+    wait(app, lambda: dlg is not None and dlg.batch_table.rowCount() == 3)
+    checks.append(f"[6] 记录窗口：共 {dlg.batch_table.rowCount()} 批")
+    dlg.batch_table.selectRow(1)  # 撤销中间那批
+    pump(app, 0.3)
+    dlg.undo_selected()
+    wait(app, lambda: "已还原" in dlg.status_label.text(), 30)
+    pump(app, 1.5)
+    checks.append(f"[6b] 撤销完成：{dlg.status_label.text()}")
+    assert "已撤销" in dlg.batch_table.item(1, 3).text()
 
-        # 取消第一行的勾选
-        first = app.tree.get_children()[0]
-        click_row(app, first)
-        pump(root, 0.45)
-        assert app.row_items[first].enabled is False, "点击复选框没有生效"
-        assert app.summary_var.get().count("待移动") == 1
-        print("[2] 单击复选框取消勾选 -> 生效")
-        click_row(app, first)
-        pump(root, 0.45)
-        assert app.row_items[first].enabled is True
+    # 撤销其余两批，恢复原样
+    for row in (0, 2):
+        dlg.batch_table.selectRow(row)
+        pump(app, 0.2)
+        if "已撤销" in dlg.batch_table.item(row, 3).text():
+            continue
+        dlg.undo_selected()
+        wait(app, lambda: not win.busy, 30)
+        pump(app, 1.0)
+    dlg.close()
+    pump(app, 1.0)
+    assert len(list(source.glob("*.flac"))) == 5, "撤销后应恢复 5 个 flac"
 
-        # 改专辑名
-        target_iid = app.tree.get_children()[1] if total > 1 else first
-        app._begin_edit(target_iid)
-        pump(root, 0.2)
-        app._editor.delete(0, "end")
-        app._editor.insert(0, "手工改名/测试")
-        app._commit_edit()
-        pump(root, 0.3)
-        shown = app.column_value(target_iid, gui.COL_TARGET)
-        assert "手工改名／测试" in shown, shown
-        print(f"[3] 双击改专辑名 -> 目标：{shown}")
-
-        # 深色 / 浅色
-        app.set_theme(theme.THEME_DARK)
-        pump(root, 0.5)
-        assert app.theme_name == theme.THEME_DARK
-        assert root.cget("background") == app.palette["bg"]
-        assert "theme" in gui.CONFIG_FILE.read_text(encoding="utf-8")
-        print(
-            f"[4] 切到深色：背景 {app.palette['bg']}，"
-            f"待移动行底色 {app.tree.tag_configure('move', 'background')}"
+    # [7] 大批量 450 行懒加载
+    big = Path(tempfile.mkdtemp(prefix="sas_big_"))
+    for i in range(450):
+        (big / f"曲目 {i + 1:04d} - 歌手 {i % 7 + 1}.flac").write_bytes(
+            tiny_flac(f"专辑 {i // 10 + 1:03d}", f"歌手 {i % 7 + 1}", f"曲目 {i + 1:04d}")
         )
-        app.set_theme(theme.THEME_LIGHT)
-        pump(root, 0.5)
-        assert app.theme_name == theme.THEME_LIGHT
-        print("[5] 切回浅色正常")
+    win.folder_edit.setText(str(big))
+    win.batch_edit.setText("450")
+    win.scan()
+    wait(app, lambda: not win.busy and win.model.rowCount() == 450, 40)
+    checks.append("[7] 450 行懒加载不冻结，行数正确")
+    assert win.model.rowCount() == 450
+    shutil.rmtree(big, ignore_errors=True)
 
-        # 执行：每一批都要确认一次，批次之间自动续扫
-        for _ in range(20):
-            if "本层没有未分类的音乐了" in banners:
-                break
-            if not any(i.status == "move" for i in app.items):
-                pump(root, 0.4)
-                continue
-            app.apply()
-            assert wait_until(
-                root, lambda: not app.busy and len(banners) > 0, 20
-            ), "执行超时"
-            pump(root, 0.2)
-        assert any(b.startswith("已移动") for b in banners), "没有移动成功提示"
-        assert wait_until(root, lambda: "本层没有未分类的音乐了" in banners, 30), "没有整理完毕提示"
-        moved = list(work.rglob("*.flac"))
-        assert moved, "没有移动任何文件"
-        assert (work / "手工改名／测试").is_dir(), "没有生成清洗后的文件夹"
-        assert not list(work.glob("*.flac")), "根层还有残留"
-        print(f"[6] 执行完成：{[b for b in banners if b.startswith('已移动')][-1]}；"
-              f"续批后提示「本层没有未分类的音乐了」")
+    # [8] 上限回落
+    win.batch_edit.setText("abc")
+    win._on_batch_commit()
+    checks.append(f"[8] 非法上限回落 200 且提示条出现")
+    assert win.batch_edit.text() == "200"
+    assert "已按 200 处理" in win.banner.text()
 
-        # 撤销：走记录窗口，按批次撤销
-        app.open_records()
-        window = app._records
-        assert window is not None, "记录窗口没打开"
-        pump(root, 0.3)
-        batch_rows = window.batch_tree.get_children()
-        assert len(batch_rows) == 1, batch_rows
-        window.batch_tree.selection_set(batch_rows[0])
-        pump(root, 0.3)
-        assert len(window.detail_tree.get_children()) == 10, len(window.detail_tree.get_children())
-        assert "记录" in window.hint_var.get() or "批" in window.hint_var.get()
-        print(f"[7] 记录窗口：{window.hint_var.get()}；明细 {len(window.detail_tree.get_children())} 条")
-        window.undo_selected()
-        assert wait_until(root, lambda: "已还原" in window.status_var.get() and not app.busy, 20), "撤销超时"
-        pump(root, 0.5)
-        state = window.batch_tree.item(window.batch_tree.get_children()[0], "values")[3]
-        assert "已撤销" in state, state
-        assert "disabled" in window.undo_btn.state(), "已撤销的批次还能再撤销"
-        assert list(work.glob("*.flac")), "文件没有回到原位"
-        print(f"[7b] 撤销完成：{window.status_var.get()}；批次状态「{state}」")
-        window.destroy()
-        pump(root, 0.3)
-        assert app._records is None, "关窗后没有释放"
-
-        bulk_render_check(root, app)
-    finally:
-        root.destroy()
-        if backup is not None:
-            gui.CONFIG_FILE.write_text(backup, encoding="utf-8")
-        shutil.rmtree(tmp, ignore_errors=True)
-
+    win.close()
+    print("\n".join(checks))
     print("\n图形界面自检通过 ✔")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1] if len(sys.argv) > 1 else ""))

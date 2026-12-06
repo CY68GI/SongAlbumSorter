@@ -269,3 +269,19 @@ def summarize(items: list[PlanItem]) -> dict:
         "albums": len({str(i.target_dir) for i in items if i.target_dir}),
         "lyrics": sum(len(i.companion_targets) for i in items if i.status == STATUS_MOVE),
     }
+
+
+# 每批处理数量：默认 200，用户可改，硬上限 1000。
+BATCH_DEFAULT = 200
+BATCH_MIN = 1
+BATCH_MAX = 1000
+
+
+def parse_batch_limit(raw: str) -> tuple[int, bool]:
+    """解析每批数量，返回 (生效值, 是否回落)。只认半角阿拉伯数字。"""
+    text = (raw or "").strip()
+    if text.isascii() and text.isdigit():
+        value = int(text)
+        if BATCH_MIN <= value <= BATCH_MAX:
+            return value, False
+    return BATCH_DEFAULT, True

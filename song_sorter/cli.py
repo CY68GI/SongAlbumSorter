@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.gui or not args.folder:
-        from .gui import run_gui
+        from .qgui import run_gui
 
         return run_gui(args.folder)
 

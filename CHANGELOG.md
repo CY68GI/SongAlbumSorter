@@ -2,7 +2,32 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [1.2.0] - 未发布
+## [1.3.0] - 未发布
+
+### BREAKING
+
+- **界面渲染层从 Tkinter/ttk 迁到 PySide6 + Qt Widgets**：程序包从约 14 MB 增至约 43 MB。
+  Tkinter 时代的 `gui.py` / `theme.py` / `records.py` 被 `qgui.py` / `qtheme.py` / `qrecords.py` 取代；
+  界面行为（六个区域、分批、按批次撤销）保持不变。
+
+### 变更
+
+- **遵循 Material 3**：颜色用 M3 语义色角色（primary/surface/error-container/outline-variant 等），
+  层级用 surface-container 系列色调（不用阴影），交互有状态层（hover/press），按钮/卡片/输入框圆角。
+- 表格从 ttk Treeview 迁到 QTableView + QAbstractTableModel，用模型-视图懒加载，
+  删除「400 行阈值 + 每帧 100 行」的手动分批。
+- 记录窗口改为 QDialog，撤销后批次标记「已撤销」并置灰；对话框加投影阴影，主题切换加淡入过渡。
+- 高 DPI 交给 Qt 原生缩放，不再手工调 ttk 的像素尺寸。
+
+### 内部
+
+- 新增 `song_sorter/qtheme.py`（M3 色角色）、`song_sorter/qgui.py`（主窗口）、
+  `song_sorter/qrecords.py`（记录窗口）、`tools/gen_palette.py`（开发期用 material_color_utilities 生成色板）。
+- `parse_batch_limit` 与 `human_size` 下沉到逻辑层（scanner/executor），供 Qt 与 CLI 共用。
+- `requirements.txt` 新增 `PySide6_Essentials`。
+- 测试：`tests/gui_check.py`、`tests/test_theme.py` 重写为 Qt / M3 断言；`tests/test_core.py` 不变。
+
+## [1.2.0] - 2026-12-05
 
 ### BREAKING
 

@@ -236,3 +236,14 @@ def _prune_empty_dirs(folder: Path, root: Path) -> None:
         except OSError:
             return
         current = current.parent
+
+
+def human_size(size: int) -> str:
+    """把字节数写成人能一眼比较的样子。"""
+    if size < 1024:
+        return f"{size} B"
+    for unit in ("KB", "MB", "GB"):
+        size /= 1024.0
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}"
+    return f"{size:.1f} GB"

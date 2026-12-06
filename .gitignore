@@ -4,3 +4,4 @@ build/
 dist/
 *.spec
 .song_sorter/
+node_modules/
