@@ -1,7 +1,8 @@
 """图形界面（Qt 版）：Material 3 应用外壳。
 
-四层结构：顶部应用栏 / 可滚动内容区（目录卡片、选项卡片、结果卡片）/ 底部应用栏 /
-浮在内容之上的主操作 FAB。逻辑层（scanner / executor / records）不变，这里只决定
+四层结构：顶部应用栏 / 两区内容（设置面板 + 结果纸面）/ 底部应用栏 / 落在纸面内的主操作。
+内容区只有两个视觉主体：一张面板承载路径与全部选项，一张纸面承载数据表，纸面
+吃掉剩下的全部高度。逻辑层（scanner / executor / records）不变，这里只决定
 “长什么样”和“怎么交互”，组件一律来自 ``m3widgets``。
 """
 
@@ -19,11 +20,9 @@ from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
-    QScrollArea,
     QSizePolicy,
     QStackedLayout,
     QVBoxLayout,
@@ -59,9 +58,15 @@ CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "SongAlbumSorter"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 BANNER_SECONDS = 6
-FAB_MARGIN = 16  # 可见形状到内容区边缘的距离；焦点带与阴影留白另算
-# 底部留白要同时容纳 FAB 的可见形状与它的阴影
-FAB_CLEARANCE = qtheme.METRICS["fab"] + FAB_MARGIN + 16
+FAB_MARGIN = 16  # 可见形状到纸面边缘的距离；焦点带与阴影留白另算
+# 两区之间的间距：8dp 网格里的 16，与内容区上下外边距同档。
+ZONE_GAP = 16
+# 帮助菜单里的说明文字：原来占路径卡一行小字，现在只在需要时展开
+HELP_TEXT = (
+    "本层的歌曲会被移到各自的专辑文件夹；子文件夹当作已分类，不参与。\n"
+    "双击「专辑」列可以改专辑名，改完目标文件夹跟着变；留空表示没有专辑名。\n"
+    "先预览再执行，移动后可以在「记录」里按批次撤销。"
+)
 
 
 class TrackTableModel(QAbstractTableModel):
@@ -79,6 +84,16 @@ class TrackTableModel(QAbstractTableModel):
         super().__init__()
         self._items: list = []
         self.current_root: Path | None = None
+        # 表头承载控件的列：该列不画列名，列名搬到悬停提示（设计 D7）
+        self._header_slots: dict[int, str] = {}
+
+    def set_header_slot(self, column: int, tooltip: str) -> None:
+        """声明这一列的表头让给了控件：DisplayRole 空串，列名走 ToolTipRole。"""
+        column = int(column)
+        if self._header_slots.get(column) == tooltip:
+            return
+        self._header_slots[column] = str(tooltip)
+        self.headerDataChanged.emit(Qt.Horizontal, column, column)
 
     def set_items(self, items: list, root: Path | None) -> None:
         self.beginResetModel()
@@ -98,14 +113,14 @@ class TrackTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.HEADERS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            # 首列表头格让给“全选”勾选框，再写列名就会和框重叠
-            return "" if section == self.COL_SELECT else self.HEADERS[section]
-        if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
-            if section == self.COL_SELECT:
-                return "移动"
+        if orientation != Qt.Horizontal:
             return None
-        if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole:
+        if role == Qt.DisplayRole:
+            # 表头承载了控件的列让出列名，否则文字会与控件叠在一起
+            return "" if section in self._header_slots else self.HEADERS[section]
+        if role == Qt.ToolTipRole:
+            return self._header_slots.get(section)
+        if role == Qt.TextAlignmentRole:
             if section == self.COL_SELECT:
                 return int(Qt.AlignCenter)
             return int(Qt.AlignLeft | Qt.AlignVCenter)
@@ -193,7 +208,7 @@ class MainWindow(QMainWindow):
         self._theme_anim: QPropertyAnimation | None = None
         self.busy = False
         self._records = None
-        self.pad = 24
+        self.pad = qtheme.DENSITY["pad"]
 
         self.setWindowTitle(f"{APP_TITLE} {__version__}")
         self.setWindowIcon(appicon.icon())
@@ -204,7 +219,8 @@ class MainWindow(QMainWindow):
         self._build_shell()
         self._apply_config()
         self.apply_theme(self.theme_name)
-        self._set_density(self.width() >= qtheme.BREAKPOINT_WIDE)
+        self._set_density()
+        self._show_empty("还没有结果。选择一个装着散装歌曲的音乐文件夹，然后点「扫描」。")
 
         start = initial_folder or self.config.get("folder") or ""
         if start and Path(start).is_dir():
@@ -236,7 +252,6 @@ class MainWindow(QMainWindow):
 
         self.app_bar = self._build_app_bar()
         self.root.addWidget(self.app_bar)
-        self._app_bar_scrolled = False
 
         self.progress = m3widgets.M3LinearProgress(central)
         self.progress.hide()
@@ -246,33 +261,18 @@ class MainWindow(QMainWindow):
         self.content_layout = QVBoxLayout(self.content)
         self.root.addWidget(self.content, 1)
 
-        self.top_scroll = QScrollArea()
-        self.top_scroll.setObjectName("m3TopScroll")
-        self.top_scroll.setWidgetResizable(True)
-        self.top_scroll.setFrameShape(QFrame.NoFrame)
-        self.top_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.top_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.top_scroll.setMinimumHeight(96)
-        self.top_cards = QWidget()
-        self.top_layout = QVBoxLayout(self.top_cards)
-        self.top_layout.setContentsMargins(0, 0, 0, 0)
-        self.top_layout.setSpacing(16)
-        self.dir_card = self._build_directory_card()
-        self.options_card = self._build_options_card()
-        self.top_layout.addWidget(self.dir_card)
-        self.top_layout.addWidget(self.options_card)
-        self.top_layout.addStretch(1)
-        self.top_scroll.setWidget(self.top_cards)
-        self.top_scroll.verticalScrollBar().valueChanged.connect(self._sync_app_bar)
-
-        self.results_card = self._build_results_card()
-        self.content_layout.addWidget(self.top_scroll, 0)
-        self.content_layout.addWidget(self.results_card, 1)
+        # 两区：设置面板按内容定高，结果纸面吃掉剩下的全部高度
+        self.panel = self._build_settings_panel()
+        self.paper = self._build_results_paper()
+        self.content_layout.addWidget(self.panel, 0)
+        self.content_layout.addWidget(self.paper, 1)
+        self.paper.resized.connect(self._place_overlays)
 
         self.bottom_bar = self._build_bottom_bar()
         self.root.addWidget(self.bottom_bar)
 
-        self.fab = m3widgets.M3Fab("执行移动", icon="drive_file_move", parent=self.content)
+        # 主操作落在纸面内，不再向窗口背景另要一条空白带
+        self.fab = m3widgets.M3Fab("执行移动", icon="drive_file_move", parent=self.paper)
         self.fab.clicked.connect(self.apply)
 
         self.snackbar = m3widgets.M3Snackbar(self.content)
@@ -312,66 +312,74 @@ class MainWindow(QMainWindow):
         row.addWidget(self.more_btn)
         return bar
 
-    def _build_directory_card(self) -> m3widgets.M3Card:
-        card = m3widgets.M3Card()
+    def _build_settings_panel(self) -> m3widgets.M3Panel:
+        """一张面板装全部设置：路径行 / 细分隔线 / 选项行（设计 D5）。"""
+        panel = m3widgets.M3Panel()
+
         row = QHBoxLayout()
-        row.setSpacing(12)
+        row.setSpacing(qtheme.DENSITY["gap"])
         self.folder_edit = m3widgets.M3TextField("音乐文件夹")
         self.folder_edit.setPlaceholderText("选择一个装着散装歌曲的文件夹")
         self.folder_edit.returnPressed.connect(self.scan)
         row.addWidget(self.folder_edit, 1)
+        self.help_btn = m3widgets.M3IconButton("help", "整理规则说明", icon_size=20)
+        self.help_btn.clicked.connect(self._open_help)
+        row.addWidget(self.help_btn, 0, Qt.AlignVCenter)
         self.pick_btn = m3widgets.M3Button("选择…", "outlined")
         self.pick_btn.clicked.connect(self.pick_folder)
-        row.addWidget(self.pick_btn)
+        row.addWidget(self.pick_btn, 0, Qt.AlignVCenter)
         self.scan_btn = m3widgets.M3Button("扫描", "tonal", icon="refresh")
         self.scan_btn.clicked.connect(self.scan)
-        row.addWidget(self.scan_btn)
-        card.body.addLayout(row)
-        self.hint_label = QLabel("本层的歌曲会被移到各自的专辑文件夹；子文件夹当作已分类，不参与。")
-        self.hint_label.setObjectName("bodySmall")
-        self.hint_label.setWordWrap(True)
-        card.body.addWidget(self.hint_label)
-        return card
+        row.addWidget(self.scan_btn, 0, Qt.AlignVCenter)
+        panel.body.addLayout(row)
 
-    def _build_options_card(self) -> m3widgets.M3Card:
-        card = m3widgets.M3Card()
-        self.options_grid = QGridLayout()
-        self.options_grid.setHorizontalSpacing(12)
-        self.options_grid.setVerticalSpacing(12)
+        # 路径与选项是两件事，用 1dp 的 outline_variant 划开：8 + 1 + 8
+        panel.body.addSpacing(qtheme.GRID[1])
+        divider = QFrame()
+        divider.setObjectName("m3Divider")
+        divider.setFixedHeight(1)
+        divider.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        panel.body.addWidget(divider)
+        panel.body.addSpacing(qtheme.GRID[1])
+
+        self.options_area = QWidget()
+        self.options_layout = QVBoxLayout(self.options_area)
+        self.options_layout.setContentsMargins(0, 0, 0, 0)
+        self.options_layout.setSpacing(0)
+        panel.body.addWidget(self.options_area)
 
         self.structure_block = m3widgets.M3Labeled(
             "目录结构", m3widgets.M3SegmentedButton(list(STRUCTURE_LABELS.values()))
         )
         self.structure_box = self.structure_block.child
         self.structure_box.currentIndexChanged.connect(lambda _i: self.refresh())
+        self.structure_box.setMinimumWidth(220)
 
         self.conflict_box = m3widgets.M3Select("同名冲突", list(CONFLICT_LABELS.values()))
         self.conflict_box.currentIndexChanged.connect(lambda _i: self.refresh())
         self.unknown_box = m3widgets.M3Select("无专辑标签", ["放进「未知专辑」", "保持原地"])
         self.unknown_box.currentIndexChanged.connect(lambda _i: self.refresh())
+        self.conflict_box.setMinimumWidth(180)
+        self.unknown_box.setMinimumWidth(180)
 
         self.batch_edit = m3widgets.M3TextField(f"每批（最多 {BATCH_MAX} 首）", str(BATCH_DEFAULT))
-        self.batch_edit.setFixedWidth(180)
+        self.batch_edit.setMinimumWidth(150)
         self.batch_edit.returnPressed.connect(self._on_batch_commit)
 
         self.lyrics_block = m3widgets.M3Labeled("移动歌词", m3widgets.M3Switch(checked=True))
         self.lyrics_switch = self.lyrics_block.child
         self.lyrics_switch.toggled.connect(lambda _c: self.refresh())
+        self.lyrics_block.setMinimumWidth(130)
+        return panel
 
-        card.body.addLayout(self.options_grid)
-        return card
+    def _build_results_paper(self) -> m3widgets.M3Paper:
+        """一张纸面装结果：标题骑在上边描线上，表格铺到纸面底部。
 
-    def _build_results_card(self) -> m3widgets.M3Card:
-        card = m3widgets.M3Card()
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        title = QLabel("结果")
-        title.setObjectName("titleMedium")
-        header.addWidget(title)
-        self.count_chip = m3widgets.M3Chip("0 首")
-        header.addWidget(self.count_chip)
-        header.addStretch(1)
-        card.body.addLayout(header)
+        数量就在标题胶囊里（「结果 · N 首」），所以纸面里不再另开一行表头，
+        让表格直接从胶囊带下方开始。
+        """
+        paper = m3widgets.M3Paper()
+        paper.set_label("结果")
 
         self.model = TrackTableModel()
         self.model.dataChanged.connect(self._on_model_changed)
@@ -383,6 +391,7 @@ class MainWindow(QMainWindow):
         # 全选框在表头首列（与行首勾选框同轴），逻辑仍归主窗口
         self.select_all = self.table.select_all_widget()
         self.table.select_all_toggled.connect(self._on_select_all)
+        self.model.set_header_slot(m3widgets.COL_SELECT, "移动")
 
         self.empty_label = QLabel("")
         self.empty_label.setObjectName("bodyMedium")
@@ -392,8 +401,10 @@ class MainWindow(QMainWindow):
         self.results_stack = QStackedLayout()
         self.results_stack.addWidget(self.table)
         self.results_stack.addWidget(self.empty_label)
-        card.body.addLayout(self.results_stack, 1)
-        return card
+        paper.body.addLayout(self.results_stack, 1)
+        # 主操作让位带：表格可见区止于纸面底部之上 M3Paper.BAND
+        paper.body.addSpacing(m3widgets.M3Paper.BAND)
+        return paper
 
     def _build_bottom_bar(self) -> QFrame:
         bar = QFrame()
@@ -416,28 +427,13 @@ class MainWindow(QMainWindow):
         row.addWidget(self.records_text_btn)
         return bar
 
-    # ---------- 应用栏随滚动变色 ----------
-
-    def _sync_app_bar(self, *_args) -> None:
-        """内容一旦滚动就把应用栏升到 surface_container，回到顶部再降回。"""
-        scrolled = self.top_scroll.verticalScrollBar().value() > 0
-        if scrolled == self._app_bar_scrolled:
-            return
-        self._app_bar_scrolled = scrolled
-        self.app_bar.setProperty("scrolled", "true" if scrolled else "false")
-        # 动态属性变了要重新求值样式表
-        style = self.app_bar.style()
-        style.unpolish(self.app_bar)
-        style.polish(self.app_bar)
-        self.app_bar.update()
-
-    def app_bar_scrolled(self) -> bool:
-        return self._app_bar_scrolled
+    # ---------- Tab 顺序 ----------
 
     def _set_tab_order(self) -> None:
         """Tab 顺序跟着眼睛走：路径 -> 扫描 -> 选项 -> 表格 -> 主操作 -> 应用栏。"""
         order = [
             self.folder_edit,
+            self.help_btn,
             self.pick_btn,
             self.scan_btn,
             self.structure_box,
@@ -460,84 +456,95 @@ class MainWindow(QMainWindow):
 
     # ---------- 密度与浮层 ----------
 
-    def _set_density(self, wide: bool) -> None:
-        self.pad = 24 if wide else 16
-        gap = 16 if wide else 12
-        self.content_layout.setContentsMargins(self.pad, 12, self.pad, FAB_CLEARANCE)
-        self.content_layout.setSpacing(gap)
+    def _set_density(self) -> None:
+        """只有一档密度：宽窄窗用同一组数值，窄窗只改排列（设计 D6）。"""
+        pad = qtheme.DENSITY["pad"]
+        self.pad = pad
+        # 内容区下边不留外边距，纸面直接坐到应用栏上
+        self.content_layout.setContentsMargins(pad, pad, pad, 0)
+        self.content_layout.setSpacing(ZONE_GAP)
         for bar_row in (self.app_bar_row, self.bottom_row):
-            bar_row.setContentsMargins(self.pad, 8, self.pad, 8)
-        self.top_layout.setSpacing(gap)
-        for card in (self.dir_card, self.options_card, self.results_card):
-            card.set_density(wide)
+            bar_row.setContentsMargins(pad, 8, pad, 8)
+        self.panel.body.setContentsMargins(pad, pad, pad, pad)
+        wide = self.width() >= qtheme.BREAKPOINT_WIDE
         reordered = self._options_wide != wide
         self._relayout_options(wide)
         if reordered:
-            # 选项卡片重新排布会改变子控件的顺序，Tab 顺序得跟着重排
+            # 选项重新排布会改变子控件于 Tab 链条里的位置，顺序得跟着重排
             self._set_tab_order()
-        self._fit_top_scroll()
         self._place_overlays()
 
-    def _fit_top_scroll(self) -> None:
-        """两张上卡片需要多高就多高；窗口不够时它自己滚动，结果表不被挤没。"""
-        gap = 16 if self.width() >= qtheme.BREAKPOINT_WIDE else 12
-        need = self.dir_card.sizeHint().height() + self.options_card.sizeHint().height() + gap
-        # 用窗口高度推算可用空间，避免依赖还没完成布局的子控件几何。
-        fixed = qtheme.METRICS["app_bar"] + qtheme.METRICS["bottom_app_bar"] + 12 + FAB_CLEARANCE
-        reserve = max(160, self.results_card.minimumSizeHint().height())
-        room = max(96, self.height() - fixed - reserve - gap)
-        height = max(96, min(need, room))
-        if self.top_scroll.height() != height or self.top_scroll.minimumHeight() != height:
-            self.top_scroll.setFixedHeight(height)
-
     def _relayout_options(self, wide: bool) -> None:
+        """整理规则、批次与歌词两组：宽窗并成一行，窄窗分成两行。
+
+        分组靠间距：同级控件 gap，两组之间 section，不画分组框。
+        """
         if self._options_wide == wide:
             return
         self._options_wide = wide
-        grid = self.options_grid
-        while grid.count():
-            grid.takeAt(0)
+        layout = self.options_layout
+        while layout.count():
+            layout.takeAt(0)
         if wide:
-            grid.addWidget(self.structure_block, 0, 0)
-            grid.addWidget(self.conflict_box, 0, 1)
-            grid.addWidget(self.unknown_box, 0, 2)
-            grid.addWidget(self.batch_edit, 0, 3)
-            grid.addWidget(self.lyrics_block, 0, 4)
-            for column, stretch in enumerate((4, 2, 2, 2, 2)):
-                grid.setColumnStretch(column, stretch)
+            layout.addLayout(
+                self._group_row(
+                    [
+                        self.structure_block,
+                        self.conflict_box,
+                        self.unknown_box,
+                        self.batch_edit,
+                        self.lyrics_block,
+                    ],
+                    (5, 3, 3, 3, 2),
+                    group_break=3,
+                )
+            )
         else:
-            grid.addWidget(self.structure_block, 0, 0, 1, 2)
-            grid.addWidget(self.conflict_box, 1, 0)
-            grid.addWidget(self.unknown_box, 1, 1)
-            grid.addWidget(self.batch_edit, 2, 0)
-            grid.addWidget(self.lyrics_block, 2, 1)
-            grid.setColumnStretch(0, 1)
-            grid.setColumnStretch(1, 1)
+            layout.addLayout(
+                self._group_row([self.structure_block, self.conflict_box, self.unknown_box], (5, 4, 4))
+            )
+            layout.addSpacing(qtheme.DENSITY["gap"])
+            layout.addLayout(self._group_row([self.batch_edit, self.lyrics_block], (1, 0)))
+
+    def _group_row(
+        self, widgets: list, stretches: tuple[int, ...], group_break: int | None = None
+    ) -> QHBoxLayout:
+        """一行控件；``group_break`` 是第二组开始的下标，那里换成 section 间距。"""
+        gap = qtheme.DENSITY["gap"]
+        row = QHBoxLayout()
+        row.setSpacing(gap)
+        for index, widget in enumerate(widgets):
+            if group_break is not None and index == group_break:
+                row.addSpacing(qtheme.DENSITY["section"] - gap)
+            row.addWidget(widget, stretches[index] if index < len(stretches) else 1)
+        return row
 
     def _place_overlays(self) -> None:
         if not hasattr(self, "fab"):
             return
-        width = self.content.width()
-        height = self.content.height()
-        self.fab.adjustSize()
+        fab = self.fab
+        fab.adjustSize()
         # 控件矩形含焦点带与阴影留白，可见形状要按 chrome 让回去
-        chrome = int(self.fab.chrome_inset())
-        fab_x = max(self.pad, width - self.fab.width() - FAB_MARGIN + chrome)
-        fab_y = max(0, height - self.fab.height() - FAB_MARGIN + chrome)
-        self.fab.move(fab_x, fab_y)
+        chrome = int(fab.chrome_inset())
+        paper = self.paper
+        fab_x = max(0, paper.width() - fab.width() - FAB_MARGIN + chrome)
+        fab_y = max(0, paper.height() - fab.height() - FAB_MARGIN + chrome)
+        fab.move(fab_x, fab_y)
 
-        available = max(240, width - 2 * self.pad - self.fab.width() - 32)
+        width = self.content.width()
+        available = max(240, width - 2 * self.pad - fab.width() - 32)
         self.snackbar.fit(available)
-        self.snackbar.move(self.pad, max(0, height - self.snackbar.height() - FAB_MARGIN))
-        self.fab.raise_()
+        self.snackbar.move(
+            self.pad, max(0, self.content.height() - self.snackbar.height() - FAB_MARGIN)
+        )
+        fab.raise_()
         self.snackbar.raise_()
         if self.dialogs.is_open():
             self.dialogs.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self._set_density(self.width() >= qtheme.BREAKPOINT_WIDE)
-        self._fit_top_scroll()
+        self._set_density()
         self._fit_summary()
         self._place_overlays()
 
@@ -627,6 +634,13 @@ class MainWindow(QMainWindow):
         reveal = menu.addAction("打开记录文件夹")
         reveal.triggered.connect(self._open_records_folder)
         menu.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))
+
+    def _open_help(self) -> None:
+        """原路径卡里的说明搬进帮助菜单：面板里不再有第二行小字。"""
+        menu = m3widgets.M3Menu(self)
+        menu.set_palette(qtheme.palette(self.theme_name))
+        menu.add_note(HELP_TEXT)
+        menu.exec(self.help_btn.mapToGlobal(self.help_btn.rect().bottomLeft()))
 
     def _show_about(self) -> None:
         self.dialogs.message(
@@ -844,7 +858,7 @@ class MainWindow(QMainWindow):
             text += f" · {missing} 首缺专辑名"
         self._summary_full = text
         self._fit_summary()
-        self.count_chip.setText(f"{stats['total']} 首")
+        self.paper.set_label(f"结果 · {stats['total']} 首")
 
         all_on = bool(self.items) and all(i.enabled for i in self.items)
         self.table.set_select_all(all_on, enabled=bool(self.items) and not self.busy)

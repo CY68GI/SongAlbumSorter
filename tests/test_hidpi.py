@@ -112,7 +112,7 @@ def _probe() -> int:
 
     assert abs(win.devicePixelRatioF() - 1.5) < 1e-6, win.devicePixelRatioF()
     # 逻辑尺寸不该被二次放大
-    assert win.app_bar.height() == 64, win.app_bar.height()
+    assert win.app_bar.height() == 56, win.app_bar.height()
     assert win.bottom_bar.height() == 80, win.bottom_bar.height()
     # FAB 可见形状 56dp，控件含 5dp 焦点带（设计 D5）
     assert win.fab.body_rect().height() == 56, win.fab.body_rect().height()

@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
     QTableView,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from . import qicons, qtheme
@@ -112,7 +113,7 @@ QSS_TEMPLATE = Template(
         font-size: $body_size;
     }
     QMainWindow, QDialog {
-        background: $surface;
+        background: $surface_container;
     }
     QToolTip {
         background: $inverse_surface;
@@ -123,7 +124,7 @@ QSS_TEMPLATE = Template(
         font-size: $label_size;
     }
 
-    /* ---------- 卡片 ---------- */
+    /* ---------- 卡片 / 面板 ---------- */
     QFrame#m3Card {
         background: $surface_container_low;
         border: none;
@@ -133,6 +134,15 @@ QSS_TEMPLATE = Template(
         background: $surface_container;
         border: none;
         border-radius: 12px;
+    }
+    /* 设置面板：仅比 chrome 高一档的色调；纸面由 M3Paper 自绘（要带 1dp 描边）。 */
+    QFrame#m3Panel {
+        background: $surface_container_low;
+        border: none;
+        border-radius: 12px;
+    }
+    QFrame#m3Divider {
+        background: $outline_variant;
     }
 
     /* ---------- 按钮 ---------- */
@@ -264,12 +274,12 @@ QSS_TEMPLATE = Template(
     QLabel#errorText { color: $error; }
 
     /* ---------- 外壳 ---------- */
-    /* 应用栏平时与窗口同色，内容滚动后升到 surface_container */
-    QFrame#m3AppBar { background: $surface; border: none; }
-    QFrame#m3AppBar[scrolled="true"] { background: $surface_container; }
+    /* 应用栏与窗口底色同属 chrome，都是 surface_container；层级靠面板与纸面往
+       “远离 chrome” 的方向走一档，不再让应用栏随滚动变色。 */
+    QFrame#m3AppBar { background: $surface_container; border: none; }
     QFrame#m3BottomBar { background: $surface_container; border: none; }
     QLabel#m3Stats { color: $on_surface_variant; font-size: $body_small_size; }
-    QScrollArea#m3TopScroll { background: transparent; border: none; }
+    QLabel#m3HelpText { color: $on_surface_variant; font-size: $body_small_size; }
 
     /* ---------- 整理记录（无边框双栏） ---------- */
     QFrame#recordsCard {
@@ -325,22 +335,125 @@ def stylesheet(palette: dict[str, str]) -> str:
 
 
 class M3Card(QFrame):
-    """M3 内容卡片：12dp 圆角、容器色调、无阴影；内边距两档。"""
+    """M3 内容卡片：12dp 圆角、容器色调、无阴影；单档内边（设计 D3）。"""
 
     def __init__(self, parent: QWidget | None = None, *, raised: bool = False):
         super().__init__(parent)
         self.setObjectName("m3CardRaised" if raised else "m3Card")
         self.body = QVBoxLayout(self)
-        self.body.setContentsMargins(24, 20, 24, 20)
-        self.body.setSpacing(16)
-        self.set_density(wide=True)
+        self.set_density()
 
-    def set_density(self, wide: bool) -> None:
-        """宽度 ≥900 用 24/16，否则 16/12。"""
-        margin = 24 if wide else 16
-        gap = 16 if wide else 12
-        self.body.setContentsMargins(margin, 20 if wide else 16, margin, 20 if wide else 16)
-        self.body.setSpacing(gap)
+    def set_density(self) -> None:
+        """宽窄窗共用一组内边距：16dp 内边、12dp 间距。"""
+        pad = qtheme.DENSITY["pad"]
+        self.body.setContentsMargins(pad, pad, pad, pad)
+        self.body.setSpacing(qtheme.DENSITY["gap"])
+
+
+class M3Panel(QFrame):
+    """设置面板：surface_container_low 底色 + 12dp 圆角，承载路径与全部选项。
+
+    面板与旁面的层级只靠色调：chrome（surface_container）→ 面板
+    （surface_container_low）→ 纸面（surface_container_lowest），不用描边。
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("m3Panel")
+        pad = qtheme.DENSITY["pad"]
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(pad, pad, pad, pad)
+        self.body.setSpacing(0)
+
+
+class M3Paper(QFrame):
+    """结果纸面：surface_container_lowest 底色 + 1dp outline_variant 描边。
+
+    它不是“浮起的卡片”，而是垫在下面的纸：唯一允许用描边的容器。
+
+    顶部预留 `EDGE` 的透明带，让「结果 · N 首」胶囊骑在上沿上；Qt 把
+    paintEvent 裁在控件矩形内，所以胶囊不能画到控件外面去，只能让纸面
+    自己往下错开半个胶囊。内容从 ``EDGE * 2`` 开始，胶囊落在空出来的
+    那 20dp 里，不会压到表头第一行。
+    """
+
+    EDGE = 10  # 20dp 胶囊的一半
+    BAND = 80  # 主操作让位带：56dp FAB + 16dp 边距 + 8dp 余量
+    LABEL_PAD = 16  # 胶囊距纸面左边
+    resized = Signal()
+
+    def __init__(self, parent: QWidget | None = None, label: str = ""):
+        super().__init__(parent)
+        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._label = label
+        self._stroke_role = "outline_variant"
+        self._fill_role = "surface_container_lowest"
+        self._label_fill_role = "surface_container"
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(1, self.EDGE * 2, 1, 0)
+        self.body.setSpacing(0)
+
+    # ---------- 接口 ----------
+
+    def set_label(self, text: str) -> None:
+        if text == self._label:
+            return
+        self._label = text
+        self.update()
+
+    def label(self) -> str:
+        return self._label
+
+    def set_palette(self, palette: dict[str, str]) -> None:
+        self._palette = palette
+        self.update()
+
+    def panel_rect(self) -> QRectF:
+        """纸面本身的矩形（不含上方那半条胶囊带）。"""
+        return QRectF(self.rect()).adjusted(0, self.EDGE, 0, 0)
+
+    def label_chip_rect(self) -> QRectF:
+        """骑在上沿的胶囊矩形：高度 20dp，竖直居中于纸面上沿。"""
+        panel = self.panel_rect()
+        metrics = QFontMetricsF(ui_font("label_medium"))
+        text_width = metrics.horizontalAdvance(self._label) if self._label else 0.0
+        height = float(self.EDGE * 2)
+        width = min(max(24.0, text_width + 24.0), max(24.0, panel.width() - 2 * self.LABEL_PAD))
+        return QRectF(panel.left() + self.LABEL_PAD, panel.top() - height / 2, width, height)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        if not self._label:
+            return {}
+        return {"paper_label": self.label_chip_rect()}
+
+    # ---------- 绘制 ----------
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        panel = self.panel_rect().adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = qtheme.radius(qtheme.COMPONENT_SHAPE["card"], int(panel.height()))
+        path = QPainterPath()
+        path.addRoundedRect(panel, radius, radius)
+        painter.fillPath(path, QColor(self._palette[self._fill_role]))
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(self._palette[self._stroke_role]), 1.0))
+        painter.drawPath(path)
+
+        if self._label:
+            chip = self.label_chip_rect()
+            # 胶囊底色与 chrome 同色：看上去是标题压在纸的描边上，而不是多一块
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(self._palette[self._label_fill_role]))
+            painter.drawRoundedRect(chip, chip.height() / 2, chip.height() / 2)
+            painter.setFont(ui_font("label_medium"))
+            painter.setPen(QColor(self._palette["on_surface_variant"]))
+            painter.drawText(chip, Qt.AlignCenter, self._label)
+        painter.end()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 # ---------------------------------------------------------------- 涟漪
@@ -640,6 +753,18 @@ class M3Menu(QMenu):
     def panel_radius(self) -> float:
         return float(qtheme.radius(qtheme.COMPONENT_SHAPE["menu"], int(self.panel_rect().height())))
 
+    def add_note(self, text: str, width: int = 300) -> QWidgetAction:
+        """在菜单里放一段说明文字：不可点、不换高亮，宽度定住便于折行。"""
+        label = QLabel(text)
+        label.setObjectName("m3HelpText")
+        label.setWordWrap(True)
+        label.setMinimumWidth(width)
+        label.setContentsMargins(qtheme.GRID[2], 4, qtheme.GRID[2], qtheme.GRID[1])
+        action = QWidgetAction(self)
+        action.setDefaultWidget(label)
+        self.addAction(action)
+        return action
+
     # ---------- 内部 ----------
 
     def _sync_padding(self) -> None:
@@ -873,6 +998,18 @@ class _M3Interactive:
         painter.drawRoundedRect(box, radius, radius)
         painter.restore()
 
+    def focus_ring_rect(self) -> QRectF:
+        """焦点环占的矩形：已裁到控件矩形内（paintEvent 本来就裁在这里）。"""
+        width = float(qtheme.METRICS["focus_ring"])
+        offset = float(qtheme.METRICS["focus_offset"])
+        grow = offset + width / 2
+        box = self.shape_rect().adjusted(-grow, -grow, grow, grow)
+        return box.intersected(QRectF(self.rect())).normalized()
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        """自申报的装饰矩形（设计 D7）：焦点环的预留带。"""
+        return {"focus": self.focus_ring_rect()}
+
     # ---------- 交互 ----------
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -1050,11 +1187,16 @@ class M3Button(QPushButton, _M3Interactive):
 class M3IconButton(M3Button):
     """图标按钮：40dp 触摸目标 48dp（外层布局负责留白），带可读名称与悬停提示。"""
 
-    def __init__(self, icon: str, tooltip: str = "", parent: QWidget | None = None):
+    def __init__(self, icon: str, tooltip: str = "", parent: QWidget | None = None, icon_size: int | None = None):
+        # 图标尺寸要在 super().__init__ 之前定下：构造里就会画第一帧图标
+        self._icon_size = icon_size or BUTTON_ICON_SIZE
         super().__init__("", variant="icon", icon=icon, parent=parent)
         self.setToolTip(tooltip)
         self.setAccessibleName(tooltip)
         self._icon_color_role = "on_surface_variant"
+
+    def icon_size(self) -> int:
+        return self._icon_size
 
     def set_icon_color_role(self, role: str) -> None:
         self._icon_color_role = role
@@ -1203,6 +1345,18 @@ class M3Labeled(QWidget):
     def label(self) -> str:
         return self._label
 
+    def shell_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+
+    def label_chip_rect(self) -> QRectF:
+        return floating_label_rect(self.shell_rect(), self._label)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        """自申报：浮动标签。子控件必须落在它的下沿之下（设计 D7）。"""
+        if not self._label:
+            return {}
+        return {"label": self.label_chip_rect()}
+
     def set_palette(self, palette: dict[str, str], role: str | None = None) -> None:
         self._palette = palette
         if role:
@@ -1212,7 +1366,7 @@ class M3Labeled(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+        rect = self.shell_rect()
         _draw_floating_label(
             painter,
             rect,
@@ -1310,6 +1464,18 @@ def _paint_outline_field(
 FIELD_TOP = 8
 
 
+def floating_label_rect(rect: QRectF, label: str) -> QRectF:
+    """浮动标签占比的矩形：与 ``_draw_floating_label`` 完全同一算路。
+
+    单独抽出来给 ``decor_rects()`` 用：绘制与申报必须是同一套几何，
+    否则不重叠断言只能证明两套算法各自自洽。
+    """
+    metrics = QFontMetricsF(ui_font("body_small"))
+    width = metrics.horizontalAdvance(label) + 12
+    top = rect.top() - metrics.height() / 2
+    return QRectF(rect.left() + 12, top, width, metrics.height())
+
+
 def _draw_floating_label(
     painter: QPainter,
     rect: QRectF,
@@ -1321,10 +1487,7 @@ def _draw_floating_label(
 ) -> QRectF:
     """在描边上开口写标签，返回标签占位矩形。"""
     font = ui_font("body_small")
-    metrics = QFontMetricsF(font)
-    width = metrics.horizontalAdvance(label) + 12
-    top = rect.top() - metrics.height() / 2
-    chip = QRectF(rect.left() + 12, top, width, metrics.height())
+    chip = floating_label_rect(rect, label)
     painter.save()
     painter.setRenderHint(QPainter.Antialiasing, True)
     painter.fillRect(chip, QColor(palette[notch_role]))
@@ -1409,6 +1572,20 @@ class M3TextField(QWidget):
             self.edit.setGeometry(16, FIELD_TOP, max(0, self.width() - 48), height)
         self.update()
 
+    # ---------- 几何 ----------
+
+    def field_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+
+    def label_chip_rect(self) -> QRectF:
+        return floating_label_rect(self.field_rect(), self._label)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        # 浮起后的标签才算装饰；没浮起时它是输入区里的占位文字
+        if not self._label or not self.floated():
+            return {}
+        return {"label": self.label_chip_rect()}
+
     # ---------- 事件 ----------
 
     def resizeEvent(self, event) -> None:  # noqa: N802
@@ -1448,7 +1625,7 @@ class M3TextField(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+        rect = self.field_rect()
         _paint_outline_field(
             painter,
             rect,
@@ -1552,6 +1729,17 @@ class M3Select(QWidget):
             return 1.0, self._palette["on_surface"]
         return 1.0, self._palette["outline"]
 
+    def field_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+
+    def label_chip_rect(self) -> QRectF:
+        return floating_label_rect(self.field_rect(), self._label)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        if not self._label:
+            return {}
+        return {"label": self.label_chip_rect()}
+
     # ---------- 交互 ----------
 
     def _open_menu(self) -> None:
@@ -1601,7 +1789,7 @@ class M3Select(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, FIELD_TOP + 0.5, -0.5, -0.5)
+        rect = self.field_rect()
         _paint_outline_field(
             painter,
             rect,
@@ -2136,6 +2324,13 @@ class M3Switch(QWidget):
         ring = track.adjusted(-offset, -offset, offset, offset)
         painter.drawRoundedRect(ring, radius + offset, radius + offset)
 
+    def focus_ring_rect(self) -> QRectF:
+        offset = float(qtheme.METRICS["focus_offset"] + qtheme.METRICS["focus_ring"] / 2)
+        return self.track_rect().adjusted(-offset, -offset, offset, offset)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        return {"focus": self.focus_ring_rect()}
+
 
 # ---------------------------------------------------------------- 勾选框
 
@@ -2290,6 +2485,13 @@ class M3CheckBox(QWidget):
             ring = box.adjusted(-grow, -grow, grow, grow)
             painter.drawRoundedRect(ring, 2 + grow, 2 + grow)
         painter.end()
+
+    def focus_ring_rect(self) -> QRectF:
+        grow = float(qtheme.METRICS["focus_offset"] + qtheme.METRICS["focus_ring"] / 2)
+        return self.box_rect().adjusted(-grow, -grow, grow, grow)
+
+    def decor_rects(self) -> dict[str, QRectF]:
+        return {"focus": self.focus_ring_rect()}
 
 
 # ---------------------------------------------------------------- 进度条
@@ -2893,14 +3095,16 @@ class TrackTable(QTableView):
         for column in range(len(COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.Fixed)
             self.setColumnWidth(column, self._column_width(column, 1000))
-        # 全选框在表头首列，与行首勾选框同轴；模型设置后再挂上去。
-        # 首列不画列名，否则 18dp 的勾选框会压在字上（见 qgui.headerData）。
+        # 全选框在表头首列，与行首勾选框同轴。
+        # 首列不画列名（模型会让出 DisplayRole），否则 18dp 的勾选框会压在字上。
+        self._header_widgets: dict[int, QWidget] = {}
+        self._header_tools: dict[int, str] = {}
         self.select_all = M3CheckBox("")
         self.select_all.setFixedSize(self.SELECT_WIDTH, HEADER_HEIGHT)
         self.select_all.setAccessibleName("全选")
         self.select_all.setToolTip("全选 / 全不选")
         self.select_all.toggled.connect(self._on_select_all_toggled)
-        self._select_all_owner = None
+        self.set_header_widget(COL_SELECT, self.select_all, tooltip=COLUMNS[COL_SELECT])
         self.entered.connect(self._on_entered)
         self.viewport().installEventFilter(self)
         # 焦点环画在覆盖层里：视口是子控件，父级 paintEvent 画的环会被它盖住
@@ -2920,27 +3124,46 @@ class TrackTable(QTableView):
     def setModel(self, model) -> None:  # noqa: N802
         super().setModel(model)
         self.resize_columns()
-        self._attach_select_all()
+        self._apply_header_slots()
 
-    # ---------- 表头全选 ----------
+    # ---------- 表头挂件 ----------
 
-    def _attach_select_all(self) -> None:
-        """把全选框挂到表头首列。
+    def set_header_widget(
+        self, column: int, widget: QWidget, tooltip: str | None = None
+    ) -> QWidget:
+        """把一个控件挂到表头某一列，并由模型让出这一列的列名（设计 D7）。
 
         不用 ``setIndexWidget``：模型为空时它拿到的是无效索引，挂不上去。
         直接以表头为父控件摆位，列宽固定、没有横向滚动，位置就稳定。
-        """
-        header = self.horizontalHeader()
-        if self.select_all.parent() is not header:
-            self.select_all.setParent(header)
-        self._place_select_all()
 
-    def _place_select_all(self) -> None:
+        列名不丢，而是搬到 ``Qt.ToolTipRole`` 上：全选框占满 64dp 首列，
+        画不出文字，但悬停仍能看到“移动”。
+        """
+        column = int(column)
+        widget.setParent(self.horizontalHeader())
+        self._header_widgets[column] = widget
+        if tooltip is not None:
+            self._header_tools[column] = str(tooltip)
+        self._place_header_widgets()
+        widget.show()
+        self._apply_header_slots()
+        return widget
+
+    def header_widget(self, column: int) -> QWidget | None:
+        return self._header_widgets.get(int(column))
+
+    def _apply_header_slots(self) -> None:
+        model = self.model()
+        if model is None or not hasattr(model, "set_header_slot"):
+            return
+        for column, tooltip in self._header_tools.items():
+            model.set_header_slot(column, tooltip)
+
+    def _place_header_widgets(self) -> None:
         header = self.horizontalHeader()
-        left = header.sectionViewportPosition(COL_SELECT)
-        width = header.sectionSize(COL_SELECT)
-        self.select_all.setGeometry(left, 0, width, HEADER_HEIGHT)
-        self.select_all.show()
+        for column, widget in self._header_widgets.items():
+            left = header.sectionViewportPosition(column)
+            widget.setGeometry(left, 0, header.sectionSize(column), HEADER_HEIGHT)
 
     def select_all_widget(self) -> M3CheckBox:
         return self.select_all
@@ -2975,13 +3198,17 @@ class TrackTable(QTableView):
     def focus_ring_visible(self) -> bool:
         return self._focused
 
+    def decor_rects(self) -> dict[str, QRectF]:
+        """自申报：覆盖层画的那圈焦点环（设计 D7）。"""
+        return {"focus": QRectF(self.rect())}
+
     def resize_columns(self) -> None:
         # 固定按控件宽度算（预留竖向滚动条），列宽不随数据多少变化
         available = max(400, self.width() - self.SELECT_WIDTH - 12)
         self.setColumnWidth(COL_SELECT, self.SELECT_WIDTH)
         for column in self.RATIOS:
             self.setColumnWidth(column, self._column_width(column, available))
-        self._place_select_all()
+        self._place_header_widgets()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

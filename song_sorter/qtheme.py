@@ -30,6 +30,14 @@ FONT_FAMILY = FONT_FAMILIES[0]
 FONT_STACK = ", ".join(f'"{name}"' if " " in name else name for name in FONT_FAMILIES)
 
 # Material 3 语义色角色，浅深两套。键集合必须完全一致，tests/test_theme.py 会校验。
+#
+# 层级职责（设计 D2）：离 chrome 越远越重要，只有三档。
+#   chrome（顶部应用栏 / 底部应用栏 / 窗口底色）= surface_container
+#   设置面板                                  = surface_container_low
+#   结果纸面                                  = surface_container_lowest（唯一带 1dp 描边）
+# 方向约定：浅色下越重要越亮（纸面 #ffffff 最亮），深色下越重要越暗（纸面 #0d0e11 最暗）。
+# 这与 M3“抬高表面更亮”的通用做法相反，是本界面的刻意选择——按“离 chrome 的距离”
+# 排序能让浅深两套沿同一方向单调，避免深色下把纸面调亮后层级方向打结。
 PALETTES = {
     "light": {
         "primary": "#0056cf",
@@ -214,7 +222,8 @@ GRID = (4, 8, 12, 16, 24, 32, 48)
 
 # 组件固定度量（逻辑像素）；material-theme 规格逐项校验。
 METRICS = {
-    "app_bar": 64,
+    # 56dp = M3 桌面密度的顶部应用栏；矮下来的 8dp 全给了结果视口。
+    "app_bar": 56,
     "bottom_app_bar": 80,
     "button": 40,
     "icon_button": 40,
@@ -243,13 +252,19 @@ METRICS = {
     "dialog_min_width": 360,
     "dialog_max_width": 560,
     "menu_min_width": 160,
-    "min_window": (720, 560),
+    # 最小窗口按“最挤的排法”算：顶栏 56 + 上边距 16 + 设置面板 229（窄窗两行选项）
+    # + 两区间距 16 + 纸面 262（10 胶囊带 + 40 表头 + 132 视口 + 80 主操作让位带）
+    # + 底栏 80 = 659，取 680 留一点呼吸；宽窗面板只有 161，更宽松。
+    "min_window": (720, 680),
 }
 
-# 两档内容内边距：宽窗口更松。
-PADDING_WIDE = {"margin": 24, "gap": 16}
-PADDING_NARROW = {"margin": 16, "gap": 12}
-BREAKPOINT_WIDE = 900
+# 内容区密度只有一档（设计 D3）：
+# pad 容器内边、gap 同级控件间距、section 分组之间。
+# 宽窗与窄窗共用这一组数值，窄窗只改变排列（选项由一行改成两行），不改内边距。
+DENSITY = {"pad": 16, "gap": 12, "section": 24}
+
+# 窄于这个宽度就把选项折成两行；只影响排列，不影响内边距。
+BREAKPOINT_WIDE = 1000
 
 
 def palette(theme: str) -> dict[str, str]:

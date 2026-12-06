@@ -70,7 +70,11 @@ def shoot(out: Path, *, theme: str, width: int, height: int, music: str) -> Path
         _pump(app, 0.6)
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    pixmap = win.grab()
+    # 优先抓屏幕上的真实像素：win.grab() 在某些会话里拿不到字体，会全是豆腐块
+    screen = app.primaryScreen()
+    pixmap = screen.grabWindow(win.winId()) if screen is not None else QPixmap()
+    if pixmap.isNull():
+        pixmap = win.grab()
     pixmap.save(str(out))
     win.close()
     print(f"{out}  {pixmap.width()}x{pixmap.height()}  dpr={pixmap.devicePixelRatio()}")

@@ -178,7 +178,7 @@ class ShapeAndMetricsTest(unittest.TestCase):
 
     def test_component_metrics(self):
         m = qtheme.METRICS
-        self.assertEqual(m["app_bar"], 64)
+        self.assertEqual(m["app_bar"], 56)
         self.assertEqual(m["bottom_app_bar"], 80)
         self.assertEqual(m["button"], 40)
         self.assertEqual(m["text_field"], 56)
@@ -188,8 +188,15 @@ class ShapeAndMetricsTest(unittest.TestCase):
         self.assertEqual(m["row"], 48)
         self.assertEqual(m["snackbar"], 48)
         self.assertEqual(m["dialog_padding"], 24)
-        self.assertEqual(m["min_window"], (720, 560))
+        self.assertEqual(m["min_window"], (720, 680))
         self.assertGreaterEqual(m["touch_target"], 48)
+
+    def test_density_has_one_tier(self):
+        """密度只有一档：宽窄窗共用 pad/gap/section，窄窗只改排列。"""
+        self.assertEqual(qtheme.DENSITY, {"pad": 16, "gap": 12, "section": 24})
+        for value in qtheme.DENSITY.values():
+            self.assertIn(value, qtheme.GRID)
+        self.assertGreaterEqual(1000, qtheme.BREAKPOINT_WIDE)
 
     def test_interaction_metrics(self):
         """新增的交互组件度量：开关、勾选框、滚动条、焦点环。"""

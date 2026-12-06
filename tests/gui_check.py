@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication
 
 from song_sorter import qtheme
 from song_sorter import qgui
+from song_sorter import m3widgets
 from song_sorter.qgui import CONFIG_FILE, MainWindow
 
 
@@ -100,14 +101,21 @@ def main(folder: str) -> int:
     assert (16, 16) in icon_sizes and (256, 256) in icon_sizes, icon_sizes
     checks.append(f"[0] 窗口图标 {len(icon_sizes)} 档尺寸，含 16/256")
 
-    # [0b] 外壳四层都在：应用栏 / 内容卡片 / 底栏 / 浮在内容上的主操作
+    # [0b] 两区外壳：应用栏 / 设置面板 / 结果纸面 / 底栏 与落在纸面里的主操作
     assert win.app_bar.height() == qtheme.METRICS["app_bar"], win.app_bar.height()
     assert win.bottom_bar.height() == qtheme.METRICS["bottom_app_bar"]
-    assert win.fab.parent() is win.content and win.fab.isVisible()
-    # 控件矩形含焦点带与阴影留白，可见形状（body_rect）才是要落在内容区里的那块
-    assert win.fab.y() + win.fab.body_rect().bottom() <= win.content.height()
-    assert win.content.height() - (win.fab.y() + win.fab.body_rect().bottom()) == qgui.FAB_MARGIN
-    checks.append("[0b] 应用栏 64dp、底栏 80dp、FAB 浮于内容区内")
+    assert win.panel.height() == win.panel.sizeHint().height(), win.panel.height()
+    assert win.paper.height() > win.panel.height(), (win.paper.height(), win.panel.height())
+    assert win.fab.parent() is win.paper and win.fab.isVisible()
+    # 控件矩形含焦点带与阴影留白，可见形状（body_rect）才是要落在纸面里的那块
+    fab_bottom = win.fab.y() + win.fab.body_rect().bottom()
+    assert fab_bottom <= win.paper.height(), fab_bottom
+    assert win.paper.height() - fab_bottom == qgui.FAB_MARGIN, win.paper.height() - fab_bottom
+    assert win.table.height() <= win.paper.height() - m3widgets.M3Paper.BAND
+    checks.append(
+        f"[0b] 应用栏 {win.app_bar.height()}dp、底栏 80dp、面板 {win.panel.height()}dp、"
+        f"纸面 {win.paper.height()}dp、FAB 落在纸面内"
+    )
 
     # [0c] Tab 遍历顺序与改前一致（焦点环改造不该动键盘走位）
     order = []
