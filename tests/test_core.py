@@ -338,20 +338,21 @@ class ExecuteUndoTest(unittest.TestCase):
 
 
 class CliTest(unittest.TestCase):
-    def test_recursive_option_is_gone(self):
+    """命令行只剩子命令；这里只验“能不能把活干完”，细节在 test_cli.py。"""
+
+    def test_flat_args_are_gone(self):
         from song_sorter.cli import main
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "歌 - 歌手.flac").write_bytes(b"audio")
             before = sorted(p.name for p in root.iterdir())
-            with contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as ctx:
-                    main([str(root), "--recursive"])
-            self.assertEqual(ctx.exception.code, 2)
+            for argv in ([str(root)], [str(root), "--apply"], [str(root), "--recursive"]):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(main(argv), 2, argv)
             self.assertEqual(sorted(p.name for p in root.iterdir()), before)
 
-    def test_dry_run_changes_nothing(self):
+    def test_scan_changes_nothing(self):
         from song_sorter.cli import main
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -359,8 +360,8 @@ class CliTest(unittest.TestCase):
             (root / "歌 - 歌手.flac").write_bytes(b"audio")
             (root / "歌 - 歌手.lrc").write_text("词", encoding="utf-8")
             before = sorted(p.name for p in root.iterdir())
-            code = main([str(root), "--json"])
-            self.assertEqual(code, 0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["scan", str(root)]), 0)
             self.assertEqual(sorted(p.name for p in root.iterdir()), before)
 
     def test_apply_then_undo(self):
@@ -369,9 +370,14 @@ class CliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "歌 - 歌手.flac").write_bytes(b"audio")
-            self.assertEqual(main([str(root), "--apply"]), 0)
+            quiet = (contextlib.redirect_stdout(io.StringIO()),
+                     contextlib.redirect_stderr(io.StringIO()))
+            with quiet[0], quiet[1]:
+                self.assertEqual(main(["apply", str(root), "--yes"]), 0)
             self.assertTrue((root / UNKNOWN_ALBUM / "歌 - 歌手.flac").is_file())
-            self.assertEqual(main([str(root), "--undo"]), 0)
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["undo", str(root), "--last", "--yes"]), 0)
             self.assertTrue((root / "歌 - 歌手.flac").is_file())
 
 

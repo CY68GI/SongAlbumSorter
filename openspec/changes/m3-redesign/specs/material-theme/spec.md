@@ -1,0 +1,130 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: 颜色由 Material 3 语义角色定义
+
+界面颜色 MUST 由 M3 语义角色定义，浅色与深色各一套，MUST NOT 在布局代码里硬编码具体色值。角色 SHALL 至少覆盖：`primary`/`on-primary`/`primary-container`/`on-primary-container`、`secondary` 系列、`tertiary` 系列、`error` 系列、`surface`/`on-surface`/`on-surface-variant`/`surface-tint`/`surface-dim`/`surface-bright`、`surface-container-lowest|low|(默认)|high|highest`、`outline`/`outline-variant`、`inverse-surface`/`inverse-on-surface`/`inverse-primary`、`scrim`/`shadow`。两套角色 MUST 键名一致、逐键成对。
+
+#### Scenario: 换主题
+
+- **WHEN** 用户在浅色与深色之间切换
+- **THEN** 所有控件颜色按同一套语义角色整体切换，没有任何控件残留旧主题色值
+
+#### Scenario: 新增角色
+
+- **WHEN** 界面需要一个新角色（如提示条底色）
+- **THEN** 它从既有角色派生（如 `inverse-surface`），不引入布局内的字面色值
+
+### Requirement: 层级用色调表达，不用阴影
+
+界面层级 MUST 用 surface-container 系列色调与 `surface-tint` 叠加强度表达：背景最低，卡片更高，浮层（对话框、提示条）最高。MUST NOT 用投影阴影表达层级，卡片、按钮、列表行 MUST NOT 带阴影；唯一允许的阴影是对话框外沿的柔和投影。
+
+#### Scenario: 卡片与背景
+
+- **WHEN** 窗口内同时显示背景、卡片与结果表
+- **THEN** 三者的底色按容器档位由低到高可辨，且不靠阴影区分
+
+#### Scenario: 深色主题下的层级
+
+- **WHEN** 切换到深色主题
+- **THEN** 容器档位仍然逐级变亮，层级可辨，不出现"全靠边框硬分"的观感
+
+### Requirement: 可交互控件有状态层反馈
+
+可交互控件 MUST 在悬停、按下、获得焦点、拖拽与禁用时呈现状态层反馈，用叠加色表达，而非换成一个无关颜色。叠加比例 SHALL 为：悬停 8%、焦点 10%、按下 10%、拖拽 16%；禁用态 SHALL 为内容 38% 不透明度、容器 12%。
+
+#### Scenario: 悬停按钮
+
+- **WHEN** 鼠标悬停在一个按钮上
+- **THEN** 按钮底色按状态层比例变化，移开后恢复
+
+#### Scenario: 禁用态
+
+- **WHEN** 扫描进行中主操作被禁用
+- **THEN** 文字与图标降到 38% 不透明度，容器降到 12%，仍能看清形状但不引起点击
+
+### Requirement: 文字使用预定义字体层级
+
+界面文字 SHALL 使用 M3 字体层级的 token，MUST NOT 在布局代码里随意指定字号与粗细。token 表 SHALL 覆盖 M3 的 15 档（display / headline / title / body / label 各三档），界面实际使用其中 8 档：`title-large` 22/28、`title-medium` 16/24 中等、`body-large` 16/24、`body-medium` 14/20、`body-small` 12/16、`label-large` 14/20 中等、`label-medium` 12/16 中等、`label-small` 11/16 中等。字体族 MUST 以系统中文界面字体优先，并在缺失时按顺序回退。
+
+#### Scenario: 标题与正文
+
+- **WHEN** 界面显示应用名、卡片标题、表头与正文
+- **THEN** 它们分别使用 `title-large`、`title-medium`、`label-medium`、`body-medium`，互不混用
+
+#### Scenario: 字号回退
+
+- **WHEN** 系统缺少首选中文字体
+- **THEN** 文字按回退链选择下一款可用字体，字阶比例与行高保持不变
+
+### Requirement: 布局间距遵循 8dp 网格
+
+布局内边距、卡片间距、控件间距 SHALL 取自 8dp 网格档位（4/8/12/16/24/32/48），MUST NOT 使用任意值；图标与文字之间的细微间距 MAY 取 4dp 子网格。
+
+#### Scenario: 统一间距
+
+- **WHEN** 界面渲染各区域的间距
+- **THEN** 所有主间距均为 8dp 网格档位之一
+
+### Requirement: 形状在 Qt 能力范围内用圆角或边框表达
+
+M3 形状 SHALL 以固定档位实现：`extra-small` 4dp（文本框、提示条）、`small` 8dp（小卡片、菜单）、`medium` 12dp（内容卡片）、`large` 16dp（FAB、列表容器）、`extra-large` 28dp（对话框）、`full`（按钮、分段按钮、标签芯片，等于高度的一半）。控件 MUST 只能取这些档位，MUST NOT 出现任意半径。
+
+#### Scenario: 按钮与表格
+
+- **WHEN** 界面同时显示按钮、卡片与对话框
+- **THEN** 按钮为全圆、卡片为 12dp、对话框为 28dp，三者层级关系一眼可辨
+
+#### Scenario: 表格边界
+
+- **WHEN** 结果表与所在卡片同时出现
+- **THEN** 表格不使用单元格边框，由卡片圆角与分隔线界定边界
+
+## ADDED Requirements
+
+### Requirement: 组件使用 Material 3 形态而非系统默认控件
+
+界面 SHALL 使用 M3 形态的组件，MUST NOT 直接暴露操作系统默认外观的按钮、勾选框、下拉框、消息框或滚动条。组件清单 SHALL 至少包括：顶部应用栏、卡片、填充/色调/描边/文字/图标五类按钮、轮廓文本框（浮动标签）、分段按钮、开关、下拉菜单、标签芯片、扩展 FAB、提示条、线性进度条、基本对话框、数据表。
+
+#### Scenario: 下拉选择
+
+- **WHEN** 用户打开"同名冲突"下拉
+- **THEN** 弹出的是应用内绘制的菜单（12dp 圆角、8dp 间距、悬停状态层），而不是系统下拉列表
+
+#### Scenario: 勾选框
+
+- **WHEN** 结果表某行可被勾选
+- **THEN** 勾选框为 M3 样式（2dp 描边、选中时填充主色并显示勾），未选中与悬停可辨
+
+### Requirement: 组件尺寸遵循 Material 3 的度量
+
+组件 SHALL 使用固定高度：按钮 40dp、图标按钮 40dp（触摸目标 48dp）、文本框 56dp、分段按钮 40dp、开关 32dp 轨道、芯片 32dp、顶部应用栏 64dp、底部应用栏 80dp、扩展 FAB 56dp、列表行 48dp（两行 56dp）、提示条 48dp、对话框内边距 24dp。任何可点击区域的触摸目标 MUST 不小于 48dp。
+
+#### Scenario: 表单单行
+
+- **WHEN** 目录卡片里同时有文本框、两个按钮与一行说明
+- **THEN** 各控件高度与间距按上述度量排布，行间不出现挤压或过大留白
+
+### Requirement: 动效使用固定时长与缓动
+
+界面过渡 SHALL 使用固定 token：`short` 100ms、`medium` 150ms、`long` 200ms、`extra-long` 240ms；缓动 SHALL 使用强调曲线 `cubic-bezier(0.2, 0, 0, 1)` 或标准曲线 `cubic-bezier(0.2, 0, 0, 1)` 的减速变体。MUST NOT 出现超过 240ms 的界面动画，MUST NOT 多个动画同时运行。
+
+#### Scenario: 打开对话框
+
+- **WHEN** 用户点击记录按钮
+- **THEN** 对话框与遮罩在 200ms 内完成淡入与轻微放大，关闭同样时长
+
+#### Scenario: 系统关闭动画
+
+- **WHEN** 操作系统请求减少动画
+- **THEN** 所有过渡改为直接切换，不出现淡入
+
+### Requirement: 焦点与键盘可见
+
+键盘可聚焦的控件 SHALL 显示 2dp 宽的焦点环，颜色取 `primary`，并 MUST 与悬停状态区分；焦点顺序 MUST 与视觉顺序一致。MUST NOT 通过 `outline: none` 之类方式去掉焦点可见性。
+
+#### Scenario: 键盘遍历
+
+- **WHEN** 用户反复按 Tab 在目录卡片、选项卡片、结果表与主操作之间移动
+- **THEN** 焦点环按视觉顺序逐一亮起，当前位置始终可辨

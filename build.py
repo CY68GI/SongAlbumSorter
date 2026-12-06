@@ -25,29 +25,51 @@ from song_sorter import __version__  # noqa: E402
 GUI_NAME = f"SongAlbumSorter-{__version__}"
 CLI_NAME = f"SongAlbumSorter-{__version__}-cli"
 
+ICON_PATH = ROOT / "build" / "app-icon.ico"
+
+# 两条入口各管一件事：图形版不带命令行解析器，命令行版不带 Qt。
+GUI_ENTRY = "gui_entry.py"
+CLI_ENTRY = "cli_entry.py"
+
+
+def ensure_icon() -> Path | None:
+    """打包前生成多尺寸 .ico（与运行时窗口图标同源），失败则退回默认图标。"""
+    try:
+        from tools import gen_icon
+
+        return gen_icon.write_ico(ICON_PATH)
+    except Exception as exc:  # noqa: BLE001  图标缺失不该挡住打包
+        print(f"警告：图标生成失败（{exc}），将使用 PyInstaller 默认图标")
+        return None
+
 
 def main() -> int:
     import PyInstaller.__main__
 
-    # PyInstaller 以项目根为工作目录，main.py 与 spec 都落在根下
+    # PyInstaller 以项目根为工作目录，入口脚本与 spec 都落在根下
     os.chdir(ROOT)
+
+    icon = ensure_icon()
+    icon_args = ["--icon", str(icon)] if icon else []
 
     print(f"构建 GUI: {GUI_NAME}.exe")
     PyInstaller.__main__.run([
-        str(ROOT / "main.py"),
+        str(ROOT / GUI_ENTRY),
         "--onefile",
         "--windowed",
         "--name", GUI_NAME,
         "--noconfirm",
+        *icon_args,
     ])
 
     print(f"构建 CLI: {CLI_NAME}.exe")
     PyInstaller.__main__.run([
-        str(ROOT / "main.py"),
+        str(ROOT / CLI_ENTRY),
         "--onefile",
         "--console",
         "--name", CLI_NAME,
         "--noconfirm",
+        *icon_args,
     ])
 
     print(f"完成：dist/{GUI_NAME}.exe 与 dist/{CLI_NAME}.exe")

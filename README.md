@@ -1,13 +1,44 @@
 # 专辑整理器 · SongAlbumSorter
 
 按歌曲内嵌的 **专辑（ALBUM）标签**，把音乐文件和配套歌词一起收进「专辑名」文件夹。
-FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。当前版本 **1.3.0**，界面遵循 Material 3，有浅色和深色两种模式。
+FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。当前版本 **2.0.0**：界面按 Material 3 重做，浅色和深色两种模式，窗口和任务栏图标一致。
 
 **浅色**（默认）
 ![浅色界面](docs/screenshot.png)
 
 **深色**
 ![深色界面](docs/screenshot-dark.png)
+
+## 应用图标
+
+![图标各档尺寸](docs/icon-preview.png)
+
+蓝色圆角方块（圆角占边长 22.5%）加一个白色「音符 + 下行箭头」：音符代表音乐，符干向下收成箭头，就是「把歌收进专辑文件夹」这件事。窗口标题栏、任务栏、Alt+Tab 和 exe 文件用的都是同一张图，随尺寸自动减细节：
+
+| 尺寸 | 画什么 | 为什么 |
+| --- | --- | --- |
+| 16 / 24 px | 只有一个加粗音符 | 再加箭头就只剩一团白点 |
+| 32 / 48 / 64 px | 音符 + 实心下箭头 | 任务栏和小图标的主要档位 |
+| 96 / 128 / 256 px | 再加一道专辑卡底纹 | 大图标才放得下这层暗示 |
+
+图标不是位图资源，是打开窗口时用 QPainter 现画的（`song_sorter/appicon.py`），所以改配色只改 `qtheme.py`。`python tools/gen_icon.py` 会把同一份绘制结果导出成打包用的 `build/app-icon.ico`（16/24/32/48/64/128/256 七个尺寸）和上面这张预览图。
+
+## 界面组件与出处
+
+界面没有套用第三方主题包，也没有改 Qt 的 Fusion 样式：所有控件都是自己写的（`song_sorter/m3widgets.py`），尺寸和状态参照 Material 3 规范。
+
+| 项 | 取值 | 依据 |
+| --- | --- | --- |
+| 按钮 | 40dp 高、全圆（20dp 圆角），五型：填充 / 色调 / 描边 / 文字 / 图标 | M3 common buttons |
+| 卡片 | 12dp 圆角、`surface-container-low` 底色，不用投影分层 | M3 filled card |
+| 文本框 / 下拉 | 56dp 高、4dp 圆角、浮动标签，聚焦时 2dp 主色描边 | M3 outlined text field |
+| 结果表 | 48dp 行、无竖线、悬停 8% 状态层、勾选列居中 | M3 data table |
+| 对话框 | 28dp 圆角、32% 遮罩，Esc 取消、回车确认 | M3 dialogs |
+| 动效 | 悬停/按下即时应答，主题切换 200ms 淡入，同一时刻只有一个动画 | M3 motion |
+
+- **图标**：路径数据取自 [Google Material Symbols](https://fonts.google.com/icons)（Apache License 2.0），仓库里只内嵌用到的 15 个，按需在内存里画成位图（16 / 20 / 24 与 150% / 200% DPI），不加载字体文件、不联网。
+- **颜色不写死**：组件的 QSS 里只出现 token 名（`$primary`、`$surface_container_low` …），状态层（8% 悬停、10% 按下、38% 禁用）在应用主题时预先合成为实色写进 QSS，运行时不再叠半透明层。
+- **深浅两套同源**：`qtheme.py` 里两套色板键名完全一致，加一个角色就两套都加；`tests/test_theme.py` 会逐键比对。
 
 ## 安全设计
 
@@ -20,29 +51,30 @@ FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。
 | 不改名 | 只移动，不重命名音乐文件 |
 
 ## 界面怎么读
-
-窗口从上到下就六块，每块只干一件事：
+窗口分四层：上面一条应用栏，中间可滚动的两张卡片，下面是结果卡片，最底一条应用栏；主操作是浮在右下角的按钮。
 
 | 区域 | 里面有什么 | 为什么在那儿 |
 | --- | --- | --- |
-| 标识区 | 应用名、版本号、右上角主题开关 | 只用来认路，不占操作空间 |
-| 目录行 | 文件夹路径、「选择…」、「扫描」 | 一切从选目录开始，放最上面 |
-| 选项行 | 目录结构、同名冲突、无专辑标签、移动歌词、每批数量 | 全程看得见，不用展开收起 |
-| 表格 | 移动 / 文件名 / 歌手 / 专辑 / 目标文件夹 / 说明 | 界面的主角，占掉所有多余高度 |
-| 提示条 | 上限回落、批次进度、「本层没有未分类的音乐了」 | 默认不存在，有话说才出现，几秒后自己走 |
-| 底栏 | 左边统计：本批 N / 根层共 M 首、待移动、跳过、专辑数、歌词数；右边「执行移动」 | 破坏性操作固定在最右边，用蓝色主色标出来 |
+| 顶部应用栏（64dp） | 应用图标、应用名、版本号；右侧主题、记录、更多三个图标按钮 | 只用来认路，不占操作空间 |
+| 目录卡片 | 文件夹路径、「选择…」、「扫描」，下面一行说明扫的是什么范围 | 一切从选目录开始，放最上面 |
+| 选项卡片 | 目录结构（分段按钮）、同名冲突、无专辑标签、每批数量、移动歌词 | 常驻可见，不折叠、不用展开 |
+| 结果卡片 | 结果标题 + 首数芯片 + 全选；表格六列：移动 / 文件名 / 歌手 / 专辑 / 目标文件夹 / 说明 | 界面的主角，占掉所有多余高度 |
+| 底部应用栏（80dp） | 左边一行统计（本批 N / 根层共 M 首、待移动、跳过、专辑数、歌词数），右边「打开文件夹」「记录」 | 统计不换行，宽度不够时尾部省略，绝不挤掉右边按钮 |
+| 浮动按钮 | 右下角「执行移动」（扩展 FAB） | 破坏性操作只有一个入口，用主色标出来 |
+| 提示条 | 上限回落、批次进度、「本层没有未分类的音乐了」 | 默认不存在，有话说才浮出来，6 秒自己走，也能关掉 |
 
 几个值得注意的读法：
 
-- **每批数量**：写在选项行最右边（`每批 [200] 首`），指这一次最多读取根层多少个音频文件。默认 200，能填 1–1000；填错了（`0`、`abc`、`5000`）会自动按 200 处理，并在提示条里说明一句，不弹窗拦你。
+- **每批数量**：写在选项卡片里（`每批 [200]`），指这一次最多读取根层多少个音频文件。默认 200，能填 1–1000；填错了（`0`、`abc`、`5000`）会自动按 200 处理，并在提示条里说明一句，不弹窗拦你。
 - **自动续批**：点「执行移动」确认并搬完这一批后，程序自动扫下一批，你只需要为每一批点一次确认，不必回到「扫描」。连续三次都扫不到可搬的东西，才会说「本层没有未分类的音乐了」。
 - **改上限不动当前结果**：表格里已经有 200 行时把每批改成 50，这 200 行照旧可以勾、可以执行，下一页才按 50 取。
-- **记录…**：打开一个单独的小窗口，按时间列出每一次整理：时间、文件数、体积、可撤销还是已撤销。选中某一批，下面列出这批每个文件从哪儿到了哪个专辑文件夹，并可以只还原这一批。
-- **底栏统计里的「本批 N / 根层共 M 首」**：M 只数目录项、不读标签，根层上万首也瞬间出来，用来看还剩多少。
+- **记录**：打开一个无边框的单独窗口，左边按时间列出每一次整理（时间、文件数、体积），右边列出选中批次每个文件从哪儿到了哪个专辑文件夹；已撤销的批次会变淡，右下角的「撤销这一批」随之不可用。
+- **确认都在窗口里**：执行移动、撤销这类要动磁盘的操作，会用一层半透明遮罩问一次，回车是确认、Esc 是取消；不再弹系统消息框。
+- **窄窗口**：宽度低于 900dp 时留白从 24 收到 16，选项卡片从一行折成三行；缩到最小 720×560 时上面两张卡片可以滚动，结果表仍留得住几行，统计行改成尾部省略号。窗口默认 1180×820，屏幕放不下（例如 150% 缩放的 1080p）时按可用区域缩小并居中。
 
 ## 直接使用
 
-双击 `dist/SongAlbumSorter-1.3.0.exe`（单文件，免安装）：
+双击 `dist/SongAlbumSorter-2.0.0.exe`（单文件，免安装）：
 
 1. 「选择…」挑一个放着散装歌曲的文件夹 —— 只看这一层，已经进子文件夹的专辑不会再被扫一次
 2. 「扫描」→ 看目标文件夹那一列对不对
@@ -50,26 +82,54 @@ FLAC / MP3 / M4A / OGG / WAV 都支持，纯本地运行，不联网也准确。
 4. 「执行移动」并确认；一次没搬完的话，下一批会自动接着扫出来
 5. 后悔就点「记录…」，挑一批还原；想换配色，点右上角的「切到深色」 / 「切到浅色」
 
-命令行（`python main.py` 或 `dist/SongAlbumSorter-1.3.0-cli.exe`）：
+命令行（`python cli_entry.py` 或 `dist/SongAlbumSorter-2.0.0-cli.exe`）：
 
 ```bat
-main.py "D:\Music"                       :: 预演，只打印计划
-main.py "D:\Music" --apply               :: 真正移动
-main.py "D:\Music" --undo                :: 撤销最近一次
-main.py "D:\Music" --structure artist_album   :: 分成「歌手\专辑」
-main.py "D:\Music" --conflict rename     :: 重名时自动加 (2)
-main.py "D:\Music" --unknown skip        :: 没专辑标签的保持原地
-main.py "D:\Music" --no-lyrics           :: 歌词不跟着走
-main.py "D:\Music" --json                :: 输出 JSON，给脚本用
+scan    "D:\Music"                  :: 预演，只打印计划
+apply   "D:\Music" --yes            :: 真正移动
+history "D:\Music"                  :: 列出历史批次
+undo    "D:\Music" --last           :: 撤销最近一批
+undo    "D:\Music" --batch 3        :: 撤销清单里第 3 批
+version                             :: 打印版本号
 ```
+
+```bat
+scan "D:\Music" --limit 50 --json   :: 只看前 50 首，输出 JSON 给脚本
+apply "D:\Music" --structure artist_album --conflict rename
+apply "D:\Music" --unknown skip --no-lyrics
+history "D:\Music" --json           :: 每批的时间、文件数、体积、是否已撤销
+```
+
+- **三种帮助写法一样**：`-h`、`--help`、`-help`；每个子命令也有自己的帮助，例如 `apply -h` 会列出全部选项和一个示例。
+- **选项跟着子命令走**：`--structure`、`--conflict`、`--unknown`、`--no-lyrics`、`--limit N` 写在 `scan` / `apply` 后面；`--json` 用在 `scan` / `history` / `undo` 上。
+- **动磁盘前一定问一次**：`apply` 和 `undo` 先打印影响摘要，终端里要输入 `y` 才动手。脚本、批处理这类没有终端的地方必须显式加 `--yes`，否则直接拒绝，一个文件都不动。
+- **批次编号**：`history` 列出来的顺序，从 1 开始、最新的在最上面；`undo --batch N` 用的就是这个编号。`undo --last` 是最近一个还没撤销的批次。
+- **退出码**：`0` 成功；`1` 有东西没做成（部分文件失败、没有可撤销的批次、确认被拒）；`2` 参数或路径不对（未知命令、文件夹不存在、`--limit` 越界）。
+- **两个可执行文件各管一件事**：图形版不再兼作命令行，命令行版不加载任何界面模块，纯控制台会话里也能跑。
+
+`1.x` 的扁平参数不再接受，对照如下：
+
+| 1.x 写法 | 现在 |
+| --- | --- |
+| `main.py "D:\Music"` | `scan "D:\Music"` |
+| `main.py "D:\Music" --apply` | `apply "D:\Music" --yes` |
+| `main.py "D:\Music" --undo` | `undo "D:\Music" --last` |
+| `main.py "D:\Music" --json` | `scan "D:\Music" --json` |
+| `main.py "D:\Music" --structure artist_album` | `scan "D:\Music" --structure artist_album` |
+| `main.py "D:\Music" --conflict rename` | `scan "D:\Music" --conflict rename` |
+| `main.py "D:\Music" --unknown skip` | `scan "D:\Music" --unknown skip` |
+| `main.py "D:\Music" --no-lyrics` | `scan "D:\Music" --no-lyrics` |
+| `main.py --gui` | 直接运行图形版 exe |
+| `python main.py` | `python gui_entry.py` |
 
 ## 深色模式
 
-- **怎么开**：点右上角的「切到深色」，整个窗口立刻换色，按钮文字变成「切到浅色」，再点一下回来。不用改 Windows 系统主题，两种模式随时切。
+- **怎么开**：点右上角的月亮 / 太阳按钮，整个窗口 200ms 淡入换色，提示文字也跟着变成「切换到浅色」，再点一下回来。不用改 Windows 系统主题，两种模式随时切。
 - **会记住**：选择写进 `%APPDATA%\SongAlbumSorter\config.json` 的 `theme` 字段（`light` / `dark`），下次打开还是上次的样子。想恢复默认，把这一项删掉或改成 `light`。
 - **深色覆盖到哪**：窗口底色、表格与表头、输入的文件夹框、下拉框、复选框、滚动条、底部统计与按钮。
 - **表格状态的区分色也跟着变**：待移动（正常底色）、跳过（更深一档的底）、冲突（红调）、缺专辑名（黄调），四种状态在深色下也不会糊成一片。
-- **一点小瑕疵**：Windows 标题栏不跟随深色（Qt 版未接管标题栏配色）；「确认移动」「选择文件夹」这类系统对话框由 Windows 决定外观。
+- **标题栏也跟着走**：切到深色时会顺便把窗口标题栏调成深色（Windows 10 1809 以上 / Windows 11 走 DWM）。更老的 Windows 没有这个接口，标题栏保持系统默认的浅色——界面本身照样是深色。
+- **没有系统消息框了**：确认、撤销、致命错误都用应用内对话框（遮罩 + 140dp 圆角卡片），浅深两套一致；只有「选择文件夹」这种挑目录的原生窗口由 Windows 决定外观。
 - **配色代码**：两套 M3 语义色角色都在 `song_sorter/qtheme.py` 的 `PALETTES`，用 `python tools/gen_palette.py` 从 seed 色重新生成，不用碰界面逻辑。
 
 ## 整理规则
@@ -122,7 +182,7 @@ move "D:\Music\杂项\*.lrc"  "D:\Music\"
 
 仓库就在项目目录里（`C:\Data\Cindy_Projects\SongAlbumSorter`），当前提交 `v1.1.0`。
 
-- **入库的内容**：`song_sorter/` 源码、`main.py`、`tests/`、`docs/` 截图、`README.md`、`CHANGELOG.md`、`requirements.txt`、`.gitignore`、`.gitattributes`。
+- **入库的内容**：`song_sorter/` 源码、`gui_entry.py` / `cli_entry.py`、`tests/`、`docs/` 截图、`README.md`、`CHANGELOG.md`、`requirements.txt`、`.gitignore`、`.gitattributes`。
 - **不入库**：`dist/`（exe 可随时重新打包）、`build/`、`*.spec`、`__pycache__/`、`.song_sorter/`（撤销日志属于个人曲库数据）。
 - **`.gitattributes`**：源码和文档统一 LF 换行，`.bat` 用 CRLF，`png` / `exe` 按二进制处理，避免 Windows 上出现整文件「被修改」的假 diff。
 
@@ -156,8 +216,9 @@ git switch main              :: 回到最新
 
 ```bat
 pip install -r requirements.txt
-python -m unittest discover -s tests     :: 39 个单元测试
-python tests/gui_check.py "D:\测试曲库"   :: 图形界面自检（会真的移动再撤销，含深色切换）
+python -m unittest discover -s tests     :: 162 个单元测试（含界面组件与 150% 缩放）
+python tests/gui_check.py "D:\测试曲库"   :: 图形界面自检（会真的移动再撤销，含 Esc 取消与记录撤销）
+python tests/bench_render.py             :: 1000 行基准：首屏耗时与常驻内存
 python build.py                          :: 打包 GUI + CLI，文件名自动带版本号
 ```
 
@@ -170,17 +231,26 @@ python build.py                          :: 打包 GUI + CLI，文件名自动�
 | `song_sorter/scanner.py` | 扫描目录、配对歌词、算出每首歌的目标与状态 |
 | `song_sorter/executor.py` | 执行移动、写/读记录、标记已撤销 |
 | `song_sorter/cli.py` | 命令行预演/执行/撤销 |
-| `song_sorter/qgui.py` | Qt 界面：六个区域、模型-视图懒加载、批次泵 |
-| `song_sorter/qrecords.py` | 记录窗口：批次列表、逐首去向、按批次撤销 |
-| `song_sorter/qtheme.py` | Material 3 语义色角色（浅色/深色）、QSS |
+| `song_sorter/qgui.py` | 主窗口：应用栏、三张卡片、底部栏、FAB、批次泵，只做组装 |
+| `song_sorter/m3widgets.py` | 组件层：五型按钮、轮廓文本框、下拉、分段按钮、开关、勾选框、芯片、FAB、提示条、遮罩对话框、结果表与行绘制 |
+| `song_sorter/qrecords.py` | 记录窗口：无边框双栏、批次列表、逐首去向、按批次撤销 |
+| `song_sorter/qtheme.py` | Material 3 语义色角色（浅色/深色）、字阶、形状、动效、状态层、QSS 变量 |
+| `song_sorter/qicons.py` | 图标路径（Material Symbols 的子集）、按尺寸/颜色/DPR 出图并缓存 |
+| `song_sorter/appicon.py` | 应用图标的 QPainter 画法，窗口图标与 exe 图标同源 |
 | `tools/gen_palette.py` | 开发期脚本：用 material_color_utilities 从 seed 色生成色板 |
+| `tools/gen_icon.py` | 开发期脚本：导出手写 ICO 与图标预览图 |
 | `tests/test_core.py` | 命名、扫描、计划、执行/撤销、CLI 的单元测试 |
-| `tests/test_theme.py` | M3 色角色完整性、浅深一致、状态层 |
-| `tests/gui_check.py` | 手动运行的界面自检（扫描/移动/撤销/深色/上限/记录） |
+| `tests/test_theme.py` | M3 色角色完整性、浅深一致、状态层、字阶与形状 |
+| `tests/test_icons.py` | 图标路径在 16/20/24 下都能画出像素、不越界 |
+| `tests/test_widgets.py` | 组件离屏渲染：按钮外高、焦点环、开关、勾选、表格行、对话框 |
+| `tests/test_hidpi.py` | 150% 缩放（子进程）与 Tab 顺序跟视觉顺序一致 |
+| `tests/gui_check.py` | 手动运行的界面自检（扫描/勾选/改专辑/深色/移动续批/记录撤销/上限/Esc 取消） |
+| `tests/bench_render.py` | 1000 行基准：首屏绘制、常驻内存、滚动 |
 
 ## 已知限制
 
 - 标签里写的是合辑（如「名侦探柯南 BEST」）时，多首单曲会进同一个合辑文件夹——这是标签的真实信息，想按单曲分就在界面里双击改专辑名。
 - 只读本地标签，不做联网声纹识别；没有标签的文件需要手动命名或自行改标签。
 - 目标文件夹和源文件夹建议在同一个盘，跨盘移动会慢（但能撤销）。
-- 深色模式下 Windows 标题栏保持浅色；系统确认框不跟随深色。
+- 深色标题栏依赖 DWM 接口，只有 Windows 10 1809 以上支持；更老的系统里窗口是深色、标题栏仍是系统默认。
+- 「选择文件夹」用的是 Windows 原生目录窗口，外观由系统决定，不跟界面主题走。

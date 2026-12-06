@@ -1,9 +1,11 @@
-"""图形界面自检（Qt 版）：扫描 / 勾选 / 改专辑 / 深色 / 移动续批 / 记录撤销 / 大批量 / 上限回落。
+"""图形界面自检（Material 3 外壳）：扫描 / 勾选 / 改专辑 / 深色 / 移动续批 /
+记录撤销 / 大批量 / 上限回落 / Esc 取消。
 
 用法：
     python tests/gui_check.py "C:/Data/Cindy_Projects/Lx_Songs"
 
-会真的移动再撤销（在临时副本上），结束恢复原样。
+会真的移动再撤销（在临时副本上），结束恢复原样。确认框走应用内对话框，
+所以检查里用 ``QTimer`` 点按钮（或按 Esc），不再 monkeypatch ``QMessageBox``。
 """
 
 from __future__ import annotations
@@ -21,8 +23,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # 允许从任意目录运行 `python tests/gui_check.py ...`
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from song_sorter import qtheme
 from song_sorter.qgui import CONFIG_FILE, MainWindow
@@ -63,12 +66,22 @@ def wait(app: QApplication, pred, timeout: float = 30) -> bool:
     return False
 
 
+def answer(host, value: bool = True, delay: int = 150) -> None:
+    """对话框弹出后替用户点一下确认 / 取消。"""
+    QTimer.singleShot(delay, lambda: host.answer(value))
+
+
+def press_esc(host, delay: int = 150) -> None:
+    """对话框弹出后按 Esc，等同取消。"""
+    QTimer.singleShot(delay, lambda: QTest.keyClick(host, Qt.Key_Escape))
+
+
+def root_flacs(folder: Path) -> int:
+    return len(list(folder.glob("*.flac")))
+
+
 def main(folder: str) -> int:
     app = QApplication(sys.argv)
-    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
-    QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
-    QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
-    QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
     try:
         CONFIG_FILE.unlink()
     except OSError:
@@ -77,9 +90,23 @@ def main(folder: str) -> int:
     source = Path(folder).resolve()
     checks: list[str] = []
 
-    # [1] 扫描
+    # [0] 窗口图标：七档尺寸齐全，exe 图标与之同源
     win = MainWindow()
     win.show()
+    window_icon = win.windowIcon()
+    assert not window_icon.isNull(), "窗口图标为空"
+    icon_sizes = {(s.width(), s.height()) for s in window_icon.availableSizes()}
+    assert (16, 16) in icon_sizes and (256, 256) in icon_sizes, icon_sizes
+    checks.append(f"[0] 窗口图标 {len(icon_sizes)} 档尺寸，含 16/256")
+
+    # [0b] 外壳四层都在：应用栏 / 内容卡片 / 底栏 / 浮在内容上的主操作
+    assert win.app_bar.height() == qtheme.METRICS["app_bar"], win.app_bar.height()
+    assert win.bottom_bar.height() == qtheme.METRICS["bottom_app_bar"]
+    assert win.fab.parent() is win.content and win.fab.isVisible()
+    assert win.fab.y() + win.fab.height() <= win.content.height()
+    checks.append("[0b] 应用栏 64dp、底栏 80dp、FAB 浮于内容区内")
+
+    # [1] 扫描
     win.folder_edit.setText(str(source))
     win.scan()
     wait(app, lambda: not win.busy and win.items)
@@ -103,13 +130,26 @@ def main(folder: str) -> int:
     checks.append(f"[3] 双击改专辑名 -> 目标：{target}")
     assert "手工改名" in target
 
-    # [4] 深色切换
-    win.apply_theme(qtheme.THEME_DARK)
+    # [4] 深色切换：色板、按钮图标与提示同时翻转
+    light_surface = win.palette["surface"]
+    win.toggle_theme()
     pump(app, 0.3)
     dark_surface = win.palette["surface"]
-    checks.append(f"[4] 切到深色：surface {dark_surface}")
+    checks.append(f"[4] 切到深色：{light_surface} -> {dark_surface}")
     assert win.theme_name == qtheme.THEME_DARK
-    win.apply_theme(qtheme.THEME_LIGHT)
+    assert win.theme_btn.icon_name == "light_mode", win.theme_btn.icon_name
+    assert win.theme_btn.toolTip() == "切换到浅色"
+    win.toggle_theme()
+    pump(app, 0.3)
+    assert win.theme_name == qtheme.THEME_LIGHT
+
+    # [4b] Esc 取消执行：磁盘一个文件都不动
+    before = root_flacs(source)
+    press_esc(win.dialogs)
+    win.apply()
+    pump(app, 0.4)
+    checks.append(f"[4b] 执行对话框按 Esc -> 取消，磁盘仍有 {root_flacs(source)} 个 flac")
+    assert root_flacs(source) == before, "Esc 取消后不应移动任何文件"
 
     # [5] 执行移动 + 自动续批（每批 2 首走三批）
     win.batch_edit.setText("2")
@@ -127,6 +167,7 @@ def main(folder: str) -> int:
         wait(app, lambda: not win.busy)
         if not any(i.status == "move" and i.enabled for i in win.items):
             break
+        answer(win.dialogs)
         win.apply()
         wait(app, lambda: not win.busy, 30)
         pump(app, 1.0)
@@ -136,28 +177,33 @@ def main(folder: str) -> int:
     # [6] 记录窗口 + 撤销
     win.open_records()
     dlg = win._records
-    wait(app, lambda: dlg is not None and dlg.batch_table.rowCount() == 3)
-    checks.append(f"[6] 记录窗口：共 {dlg.batch_table.rowCount()} 批")
-    dlg.batch_table.selectRow(1)  # 撤销中间那批
+    wait(app, lambda: dlg is not None and dlg.batch_list.count() == 3)
+    checks.append(f"[6] 记录窗口：左侧 {dlg.batch_list.count()} 批")
+    dlg.batch_list.setCurrentRow(1)  # 撤销中间那批
     pump(app, 0.3)
+    answer(dlg.dialogs)
     dlg.undo_selected()
     wait(app, lambda: "已还原" in dlg.status_label.text(), 30)
     pump(app, 1.5)
     checks.append(f"[6b] 撤销完成：{dlg.status_label.text()}")
-    assert "已撤销" in dlg.batch_table.item(1, 3).text()
+    assert dlg.summaries[1].undone
+    dlg.batch_list.setCurrentRow(1)
+    pump(app, 0.2)
+    assert not dlg.undo_btn.isEnabled(), "已撤销的批次不应还能点撤销"
 
     # 撤销其余两批，恢复原样
     for row in (0, 2):
-        dlg.batch_table.selectRow(row)
+        dlg.batch_list.setCurrentRow(row)
         pump(app, 0.2)
-        if "已撤销" in dlg.batch_table.item(row, 3).text():
+        if dlg.summaries[row].undone:
             continue
+        answer(dlg.dialogs)
         dlg.undo_selected()
         wait(app, lambda: not win.busy, 30)
         pump(app, 1.0)
     dlg.close()
     pump(app, 1.0)
-    assert len(list(source.glob("*.flac"))) == 5, "撤销后应恢复 5 个 flac"
+    assert root_flacs(source) == 5, "撤销后应恢复 5 个 flac"
 
     # [7] 大批量 450 行懒加载
     big = Path(tempfile.mkdtemp(prefix="sas_big_"))
@@ -173,12 +219,14 @@ def main(folder: str) -> int:
     assert win.model.rowCount() == 450
     shutil.rmtree(big, ignore_errors=True)
 
-    # [8] 上限回落
+    # [8] 上限回落：数值回落 + 浮动提示条，不弹对话框
     win.batch_edit.setText("abc")
     win._on_batch_commit()
-    checks.append(f"[8] 非法上限回落 200 且提示条出现")
+    pump(app, 0.2)
+    checks.append(f"[8] 非法上限回落 200，提示条：{win.notice()}")
     assert win.batch_edit.text() == "200"
-    assert "已按 200 处理" in win.banner.text()
+    assert "已按 200 处理" in win.notice()
+    assert not win.dialogs.is_open(), "上限回落不该弹模态对话框"
 
     win.close()
     print("\n".join(checks))

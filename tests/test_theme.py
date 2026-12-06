@@ -1,4 +1,4 @@
-"""qtheme（Material 3 配色）的单元测试：色角色完整性、浅深一致、状态层。"""
+"""qtheme（Material 3 token）的单元测试：色角色、字阶、形状、高度、动效、状态层。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,14 @@ REQUIRED_ROLES = (
     "on_primary",
     "primary_container",
     "on_primary_container",
+    "secondary",
+    "on_secondary",
+    "secondary_container",
+    "on_secondary_container",
+    "tertiary",
+    "on_tertiary",
+    "tertiary_container",
+    "on_tertiary_container",
     "error",
     "on_error",
     "error_container",
@@ -19,6 +27,9 @@ REQUIRED_ROLES = (
     "on_surface",
     "surface_variant",
     "on_surface_variant",
+    "surface_tint",
+    "surface_dim",
+    "surface_bright",
     "surface_container_lowest",
     "surface_container_low",
     "surface_container",
@@ -26,6 +37,11 @@ REQUIRED_ROLES = (
     "surface_container_highest",
     "outline",
     "outline_variant",
+    "inverse_surface",
+    "inverse_on_surface",
+    "inverse_primary",
+    "scrim",
+    "shadow",
 )
 
 
@@ -39,6 +55,9 @@ class M3PaletteTest(unittest.TestCase):
     def test_required_roles_present(self):
         for role in REQUIRED_ROLES:
             self.assertIn(role, qtheme.PALETTES[qtheme.THEME_LIGHT], role)
+
+    def test_role_list_matches_palette(self):
+        self.assertEqual(set(qtheme.COLOR_ROLES), set(REQUIRED_ROLES))
 
     def test_all_colors_are_hex(self):
         for theme in qtheme.THEME_CHOICES:
@@ -56,8 +75,143 @@ class M3PaletteTest(unittest.TestCase):
         values = [int(p[r][1:], 16) for r in order]
         self.assertEqual(values, sorted(values, reverse=True))
 
+    def test_dark_elevation_is_ordered(self):
+        # 深色下逐级变亮。
+        p = qtheme.PALETTES[qtheme.THEME_DARK]
+        order = ("surface", "surface_container_low", "surface_container",
+                 "surface_container_high", "surface_container_highest")
+        values = [int(p[r][1:], 16) for r in order]
+        self.assertEqual(values, sorted(values))
+
+    def test_surface_variants_relate_to_surface(self):
+        light = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        dark = qtheme.PALETTES[qtheme.THEME_DARK]
+        self.assertLess(int(light["surface_dim"][1:], 16), int(light["surface"][1:], 16))
+        self.assertLess(int(dark["surface_dim"][1:], 16), int(dark["surface"][1:], 16))
+        self.assertGreater(int(dark["surface_bright"][1:], 16), int(dark["surface"][1:], 16))
+        self.assertEqual(light["surface_tint"], light["primary"])
+        self.assertEqual(dark["surface_tint"], dark["primary"])
+        for p in (light, dark):
+            self.assertEqual(p["scrim"], "#000000")
+            self.assertEqual(p["shadow"], "#000000")
+
+
+class TypeScaleTest(unittest.TestCase):
+    def test_fifteen_steps(self):
+        self.assertEqual(len(qtheme.TYPE_SCALE), 15)
+        for family in ("display", "headline", "title", "body", "label"):
+            for size in ("large", "medium", "small"):
+                self.assertIn(f"{family}_{size}", qtheme.TYPE_SCALE)
+
+    def test_interface_uses_eight_steps(self):
+        self.assertEqual(len(qtheme.INTERFACE_TYPE), 8)
+        for step in qtheme.INTERFACE_TYPE:
+            self.assertIn(step, qtheme.TYPE_SCALE)
+
+    def test_sizes_decrease_within_family(self):
+        for family in ("display", "headline", "title", "body", "label"):
+            sizes = [qtheme.TYPE_SCALE[f"{family}_{s}"][0] for s in ("large", "medium", "small")]
+            self.assertEqual(sizes, sorted(sizes, reverse=True), family)
+
+    def test_line_height_never_below_size(self):
+        for step, (size, line_height, weight, tracking) in qtheme.TYPE_SCALE.items():
+            self.assertGreaterEqual(line_height, size, step)
+            self.assertIn(weight, (400, 500, 700), step)
+            self.assertGreaterEqual(tracking, 0.0, step)
+
+    def test_font_fallback_chain(self):
+        self.assertGreaterEqual(len(qtheme.FONT_FAMILIES), 3)
+        self.assertEqual(qtheme.FONT_FAMILY, qtheme.FONT_FAMILIES[0])
+        self.assertIn(qtheme.FONT_FAMILIES[0], qtheme.FONT_STACK)
+
+
+class ShapeAndMetricsTest(unittest.TestCase):
+    def test_shape_steps(self):
+        self.assertEqual(
+            {name: qtheme.SHAPES[name] for name in ("extra_small", "small", "medium", "large", "extra_large")},
+            {"extra_small": 4, "small": 8, "medium": 12, "large": 16, "extra_large": 28},
+        )
+        self.assertLess(qtheme.SHAPES["full"], 0)
+
+    def test_radius_helper(self):
+        self.assertEqual(qtheme.radius("medium", 40), 12)
+        self.assertEqual(qtheme.radius("full", 40), 20)
+        self.assertEqual(qtheme.radius("full", 56), 28)
+        self.assertEqual(qtheme.radius("bogus", 40), 12)
+
+    def test_elevation_tint_is_monotonic(self):
+        values = [qtheme.elevation_tint(level) for level in range(6)]
+        self.assertEqual(values, sorted(values))
+        self.assertEqual(values[0], 0.0)
+        self.assertLess(values[-1], 0.2)
+
+    def test_motion_tokens(self):
+        self.assertEqual(qtheme.DURATION["extra_long"], 240)
+        self.assertEqual(sorted(qtheme.DURATION.values()), [100, 150, 200, 240])
+        for curve in qtheme.EASING.values():
+            self.assertEqual(len(curve), 4)
+            self.assertTrue(all(0.0 <= v <= 1.0 for v in curve))
+
+    def test_state_layer_ratios(self):
+        self.assertEqual(qtheme.STATE["hover"], 0.08)
+        self.assertEqual(qtheme.STATE["focus"], 0.10)
+        self.assertEqual(qtheme.STATE["pressed"], 0.10)
+        self.assertEqual(qtheme.STATE["dragged"], 0.16)
+        self.assertEqual(qtheme.STATE["disabled_content"], 0.38)
+        self.assertEqual(qtheme.STATE["disabled_container"], 0.12)
+
+    def test_grid_is_eight_dp_based(self):
+        for value in qtheme.GRID:
+            self.assertTrue(value % 4 == 0, value)
+        self.assertIn(4, qtheme.GRID)
+        self.assertIn(48, qtheme.GRID)
+
+    def test_component_metrics(self):
+        m = qtheme.METRICS
+        self.assertEqual(m["app_bar"], 64)
+        self.assertEqual(m["bottom_app_bar"], 80)
+        self.assertEqual(m["button"], 40)
+        self.assertEqual(m["text_field"], 56)
+        self.assertEqual(m["segmented"], 40)
+        self.assertEqual(m["chip"], 32)
+        self.assertEqual(m["fab"], 56)
+        self.assertEqual(m["row"], 48)
+        self.assertEqual(m["snackbar"], 48)
+        self.assertEqual(m["dialog_padding"], 24)
+        self.assertEqual(m["min_window"], (720, 560))
+        self.assertGreaterEqual(m["touch_target"], 48)
+
 
 class StateLayerTest(unittest.TestCase):
+    def test_alpha_zero_returns_base(self):
+        self.assertEqual(qtheme.state("#123456", "#ffffff", 0.0), "#123456")
+        self.assertEqual(qtheme.state("#123456", "#000000", 0), "#123456")
+
+    def test_alpha_full_returns_overlay(self):
+        self.assertEqual(qtheme.state("#123456", "#abcdef", 1.0), "#abcdef")
+
+    def test_result_between_colors(self):
+        base, ink = "#202124", "#ffffff"
+        mid = qtheme.state(base, ink, qtheme.STATE["hover"])
+        self.assertNotEqual(mid, base)
+        self.assertNotEqual(mid, ink)
+        low, high = int(base[1:], 16), int(ink[1:], 16)
+        self.assertTrue(low < int(mid[1:], 16) < high, mid)
+
+    def test_percent_shorthand(self):
+        self.assertEqual(qtheme.state("#000000", "#ffffff", 16), qtheme.state("#000000", "#ffffff", 0.16))
+
+    def test_mix_clamps(self):
+        self.assertEqual(qtheme.mix("#000000", "#ffffff", -1), "#000000")
+        self.assertEqual(qtheme.mix("#000000", "#ffffff", 9), "#ffffff")
+
+    def test_disabled_layers_render_readable(self):
+        p = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        surface = qtheme.state(p["surface"], p["on_surface"], qtheme.STATE["disabled_container"])
+        content = qtheme.state(p["on_surface"], p["surface"], qtheme.STATE["disabled_content"])
+        self.assertNotEqual(surface, p["surface"])
+        self.assertNotEqual(content, p["on_surface"])
+
     def test_qss_has_state_pseudo_states_and_radius(self):
         import os
 
@@ -65,14 +219,13 @@ class StateLayerTest(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
 
         app = QApplication.instance() or QApplication([])
-        from song_sorter.qgui import MainWindow
+        from song_sorter import m3widgets
 
-        win = MainWindow()
-        qss = win._qss()
-        self.assertIn(":hover", qss)
-        self.assertIn(":pressed", qss)
-        self.assertIn("border-radius", qss)
-        win.close()
+        for name in qtheme.THEME_CHOICES:
+            qss = m3widgets.stylesheet(qtheme.palette(name))
+            self.assertIn(":hover", qss)
+            self.assertIn(":pressed", qss)
+            self.assertIn("border-radius", qss)
 
 
 if __name__ == "__main__":

@@ -2,30 +2,66 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [1.3.0] - 未发布
+## [2.0.0] - 未发布
 
 ### BREAKING
 
+- **界面按 Material 3 重画**：窗口结构改成「顶部应用栏 + 内容 + 底部应用栏」，设置项从整块表单收到
+  目录卡片与选项卡片两张常驻卡片里，主操作升为浮动的扩展 FAB。按钮、文本框、下拉、分段按钮、开关、
+  勾选框、芯片、提示条、对话框全部新写，1.x 的 ttk 主题与手工像素对齐不再存在。
 - **界面渲染层从 Tkinter/ttk 迁到 PySide6 + Qt Widgets**：程序包从约 14 MB 增至约 43 MB。
   Tkinter 时代的 `gui.py` / `theme.py` / `records.py` 被 `qgui.py` / `qtheme.py` / `qrecords.py` 取代；
-  界面行为（六个区域、分批、按批次撤销）保持不变。
+  分批、按批次撤销、扫描范围这些行为保持不变。
+- **提示不再用系统消息框**：轻提示走底部浮动提示条（可关闭、6 秒自收），确认与致命错误走
+  应用内遮罩对话框，不再有单独的 `QMessageBox` 窗口。
+- **命令行改成子命令结构**（`scan` / `apply` / `undo` / `history` / `version`）：1.x 的扁平参数不再接受，
+  `main.py "D:\Music" --apply` 变成 `apply "D:\Music" --yes`，`--undo` 变成 `undo --last`。
+  图形版与命令行版拆成两个可执行文件，图形版不再兼作命令行。
 
 ### 变更
 
 - **遵循 Material 3**：颜色用 M3 语义色角色（primary/surface/error-container/outline-variant 等），
-  层级用 surface-container 系列色调（不用阴影），交互有状态层（hover/press），按钮/卡片/输入框圆角。
+  层级用 surface-container 系列色调（不用阴影，只有确认框与记录窗口带投影），交互有状态层
+  （8% 悬停 / 10% 按下），形状按 4/8/12/16/28/全圆的档位取。
+- **窗口两档内边距**：宽于 900dp 用 24dp 留白、选项卡片一行排开；窄于 900dp 收到 16dp 并折成三行。
+  最小窗口 720×560，此时上方两张卡片可滚动，结果表仍保留至少 132dp，统计行改成尾部省略号。
+  默认 1180×820，屏幕（含 150% 缩放）放不下时自动退到可用区域并居中，底部应用栏不会被挤到屏幕外。
+- 结果表 48dp 行、无竖线、悬停有状态层、勾选列居中；改专辑名仍在表格里直接改，目标列实时跟随。
+- 深色主题切换带 200ms 淡入，并同步到窗口标题栏（Windows 10 1809+ / 11 走 DWM，更老的系统保持系统默认）。
 - 表格从 ttk Treeview 迁到 QTableView + QAbstractTableModel，用模型-视图懒加载，
   删除「400 行阈值 + 每帧 100 行」的手动分批。
-- 记录窗口改为 QDialog，撤销后批次标记「已撤销」并置灰；对话框加投影阴影，主题切换加淡入过渡。
+- 记录窗口改成无边框双栏：左侧 240dp 批次列表（时间 + 文件数/体积），右侧选中批次的去向明细，
+  头部可拖动、Esc 关闭；已撤销的批次降透明度，撤销入口随之不可用。
 - 高 DPI 交给 Qt 原生缩放，不再手工调 ttk 的像素尺寸。
+- **命令行补齐图形界面的能力**：每批数量上限（`--limit`）、撤销任意历史批次（`undo --batch N`）、
+  历史清单（`history`，含时间 / 文件数 / 体积 / 是否已撤销）、`--json` 输出。
+- **命令行不再默默搬文件**：`apply` / `undo` 先打印影响摘要并要求在终端里输入 `y`，
+  脚本里必须显式加 `--yes`；退出码统一为 `0` 成功 / `1` 部分失败 / `2` 参数或路径错误。
+- **新增应用图标**：圆角蓝底 + 白色「音符 + 下行箭头」，窗口、任务栏、exe 一致；
+  图案由 `QPainter` 现画（16/24/32/48/64/128/256 七档，小尺寸自动减细节），exe 内嵌同一份绘制结果。
 
 ### 内部
 
-- 新增 `song_sorter/qtheme.py`（M3 色角色）、`song_sorter/qgui.py`（主窗口）、
+- 分层：`qtheme.py`（色板/字阶/形状/动效/状态层，纯数据）→ `qicons.py`（纯绘制）→
+  `m3widgets.py`（组件，只认 token 名，不写死颜色）→ `qgui.py`（只做组装）。状态层颜色在
+  `apply_theme` 时预合成进 QSS，运行期不再叠加半透明层。
+- 新增 `song_sorter/qtheme.py`（M3 色角色）、`song_sorter/qicons.py`（图标路径）、
+  `song_sorter/m3widgets.py`（组件层）、`song_sorter/qgui.py`（主窗口）、
   `song_sorter/qrecords.py`（记录窗口）、`tools/gen_palette.py`（开发期用 material_color_utilities 生成色板）。
 - `parse_batch_limit` 与 `human_size` 下沉到逻辑层（scanner/executor），供 Qt 与 CLI 共用。
 - `requirements.txt` 新增 `PySide6_Essentials`。
-- 测试：`tests/gui_check.py`、`tests/test_theme.py` 重写为 Qt / M3 断言；`tests/test_core.py` 不变。
+- 新增 `song_sorter/appicon.py`（图标绘制）、`tools/gen_icon.py`（导出 `.ico` 与预览图）。
+- `build.py` 打包前生成 `build/app-icon.ico` 并传给两个 PyInstaller 调用。
+- 根目录入口拆成 `gui_entry.py`（只认文件夹与 `--version`，不加载 argparse）与
+  `cli_entry.py`（配置 UTF-8 输出，不加载任何 Qt 模块），删除 `main.py`；
+  `build.py` 的两条 PyInstaller 调用分别指向它们。
+- `song_sorter/cli.py` 重写为 argparse 子命令，帮助支持 `-h` / `--help` / `-help` 三种写法。
+- 测试：`tests/gui_check.py`、`tests/test_theme.py` 重写为 Qt / M3 断言；新增 `tests/test_icon.py`、
+  `tests/test_cli.py`、`tests/test_icons.py`、`tests/test_widgets.py`、`tests/test_hidpi.py`；
+  `tests/test_core.py` 的命令行用例改成子命令写法；`tests/bench_render.py` 改成 Qt 基准
+  （1000 行：常驻内存 +8.4 MB，首屏 13 ms，均在 10 MB / 300 ms 线内）。
+- 图标路径取自 Material Symbols（Apache-2.0），只保留用到的 15 个，按 16/20/24 与 DPR 出图并缓存。
+- 自检不再 monkeypatch `QMessageBox`：确认框用 `QTimer` 点按钮或按 Esc。
 
 ## [1.2.0] - 2026-12-05
 
