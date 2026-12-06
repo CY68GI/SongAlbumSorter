@@ -45,7 +45,7 @@
 
 - [x] 7.1 全量验证：`python -m unittest discover -s tests` 全绿；`tests/gui_check.py` 通过；`tests/bench_render.py` 三条红线（首屏 ≤ 14.6ms、滚动、内存 +10MB 以内）不退化 —— 已做：249 项测试全绿、`gui_check` 11 步全过、`bench_render` 内存 +8.4MB / 首屏 21.5ms（上限 300ms）/ 涟漪 0.05ms / FAB 复绘 0.01ms。
 - [x] 7.2 版本号升到 2.2.0（`__init__.py`、窗口标题、应用栏），`python build.py` 出 `dist/SongAlbumSorter-2.2.0.exe` 与 `-cli.exe`，用真实窗口截图核对三级色调与纸面 —— 已做：`__version__`、README、CHANGELOG 同步 2.2.0；`dist/SongAlbumSorter-2.2.0.exe` 42,920,491 B、`-cli.exe` 10,550,486 B，CLI `--version` 输出 2.2.0；`build/exe_220.png` 真窗口截图核对（空态纸面居中提示、胶囊「结果」、FAB 落在纸面内）。
-- [ ] 7.3 一次提交：代码 + 测试 + 文档截图 + CHANGELOG
+- [x] 7.3 一次提交：代码 + 测试 + 文档截图 + CHANGELOG —— 已做：`0142347`，16 个文件（代码 4、测试 4、文档截图 2、CHANGELOG / README / 变更文档 3、shots 工具 1）。
 
 ## Workflow follow-up
 
