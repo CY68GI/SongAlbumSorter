@@ -49,6 +49,6 @@
 
 ## Workflow follow-up
 
-- 归档 `layout-two-zone`：两条 delta 规格同步进 `openspec/specs/{desktop-ui,material-theme}`，`openspec validate --specs --strict` 8 条全过
-- 打 tag `v2.2.0` 并推送 `main` 与 tag
-- 可选：清理 `dist/` 里 1.1.0 / 1.3.0 / 2.0.0 / 2.1.0 的旧安装包
+- [x] 归档 `layout-two-zone`：两条 delta 规格同步进 `openspec/specs/{desktop-ui,material-theme}`，`openspec validate --specs --strict` 8 条全过 —— 已做：`a941547`，desktop-ui 14 条 / material-theme 10 条，变更目录在 `openspec/changes/archive/2026-12-07-layout-two-zone`
+- [x] 打 tag `v2.2.0` 并推送 `main` 与 tag —— 已做：`v2.0.0` / `v2.1.0` / `v2.2.0` 与旧有的 `v1.1.0`–`v1.3.0` 全部推到远端，`main` 与远端同步；GitHub 上补了 `v1.3.0` / `v2.0.0` / `v2.1.0` / `v2.2.0` 四个 release（各带 GUI 与 CLI 两个 exe），`v2.2.0` 标为 Latest
+- [ ] 可选：清理 `dist/` 里 1.1.0 / 1.3.0 / 2.0.0 / 2.1.0 的旧安装包（`dist/` 已被 gitignore，留着当历史产物）
