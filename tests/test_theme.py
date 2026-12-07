@@ -261,5 +261,125 @@ class StateLayerTest(unittest.TestCase):
             self.assertNotIn("QPushButton:press", qss)
 
 
+class ContrastRatioTest(unittest.TestCase):
+    """对比度是“文字与容器保持最低对比度”那条要求的可执行判定（设计 D5）。"""
+
+    def test_black_on_white_is_twenty_one(self):
+        self.assertAlmostEqual(qtheme.contrast_ratio("#000000", "#ffffff"), 21.0, places=2)
+        self.assertAlmostEqual(qtheme.contrast_ratio("#ffffff", "#000000"), 21.0, places=2)
+
+    def test_same_color_is_one(self):
+        self.assertAlmostEqual(qtheme.contrast_ratio("#1b1b1f", "#1b1b1f"), 1.0, places=6)
+        for name in qtheme.THEME_CHOICES:
+            surface = qtheme.palette(name)["surface"]
+            self.assertAlmostEqual(qtheme.contrast_ratio(surface, surface), 1.0, places=6)
+
+    def test_argument_order_does_not_matter(self):
+        first = qtheme.contrast_ratio("#0056cf", "#fefbff")
+        second = qtheme.contrast_ratio("#fefbff", "#0056cf")
+        self.assertAlmostEqual(first, second, places=9)
+
+
+class CurrentThemeTest(unittest.TestCase):
+    """当前主题是单点状态，未知值必须回落浅色（设计 D1）。"""
+
+    def tearDown(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def test_default_is_light(self):
+        self.assertEqual(qtheme.current(), qtheme.THEME_LIGHT)
+
+    def test_set_and_read(self):
+        self.assertEqual(qtheme.set_current(qtheme.THEME_DARK), qtheme.THEME_DARK)
+        self.assertEqual(qtheme.current(), qtheme.THEME_DARK)
+        self.assertEqual(qtheme.current_palette()["surface"], qtheme.PALETTES["dark"]["surface"])
+
+    def test_unknown_theme_falls_back_to_light(self):
+        qtheme.set_current("bogus")
+        self.assertEqual(qtheme.current(), qtheme.THEME_LIGHT)
+
+
+BODY_MIN = 4.5
+MUTED_MIN = 3.0
+
+# 界面上真实出现的「文字角色 × 容器角色」组合：正文类要 4.5，次要类要 3.0。
+BODY_PAIRS = (
+    ("表格主体", "on_surface", "surface_container_lowest"),
+    ("纸面正文", "on_surface", "surface_container_lowest"),
+    ("面板正文", "on_surface", "surface_container_low"),
+    ("填色按钮标签", "on_primary", "primary"),
+    ("色调按钮标签", "on_secondary_container", "secondary_container"),
+    ("选中段文字", "on_secondary_container", "secondary_container"),
+    ("提示条文字", "inverse_on_surface", "inverse_surface"),
+)
+
+MUTED_PAIRS = (
+    ("分段未选中段", "on_surface", "surface_container_low"),
+    ("下拉占位文字", "on_surface_variant", "surface_container_low"),
+    ("表格次要列", "on_surface_variant", "surface_container_lowest"),
+    ("分节标题", "on_surface_variant", "surface"),
+    ("文字按钮标签", "primary", "surface_container_low"),
+    ("轮廓线", "outline", "surface_container_lowest"),
+)
+
+# 相邻语义角色不能撞成同一个颜色，否则层次与对比度会一起塌掉。
+DISTINCT_ROLES = (
+    ("on_surface", "surface"),
+    ("on_surface", "surface_container_low"),
+    ("on_surface", "surface_container_lowest"),
+    ("on_surface", "on_surface_variant"),
+    ("surface", "surface_container_low"),
+    ("surface_container_low", "surface_container_lowest"),
+    ("surface_container", "surface_container_low"),
+    ("outline", "outline_variant"),
+)
+
+
+class PaletteContrastTest(unittest.TestCase):
+    """两套主题都要守住可读性下限（设计 D5，对应「文字与容器保持最低对比度」）。"""
+
+    def test_body_text_meets_45(self):
+        for theme in (qtheme.THEME_LIGHT, qtheme.THEME_DARK):
+            palette = qtheme.palette(theme)
+            for label, fg, bg in BODY_PAIRS:
+                with self.subTest(theme=theme, pair=label):
+                    ratio = qtheme.contrast_ratio(palette[fg], palette[bg])
+                    self.assertGreaterEqual(ratio, BODY_MIN, f"{label}: {fg} on {bg} = {ratio:.2f}")
+
+    def test_secondary_text_meets_3(self):
+        for theme in (qtheme.THEME_LIGHT, qtheme.THEME_DARK):
+            palette = qtheme.palette(theme)
+            for label, fg, bg in MUTED_PAIRS:
+                with self.subTest(theme=theme, pair=label):
+                    ratio = qtheme.contrast_ratio(palette[fg], palette[bg])
+                    self.assertGreaterEqual(ratio, MUTED_MIN, f"{label}: {fg} on {bg} = {ratio:.2f}")
+
+    def test_state_layers_keep_text_readable(self):
+        """选中行、悬停行叠上状态层之后文字仍要达标。"""
+        for theme in (qtheme.THEME_LIGHT, qtheme.THEME_DARK):
+            palette = qtheme.palette(theme)
+            selected = qtheme.state(
+                palette["surface_container_lowest"], palette["primary"], qtheme.STATE["ripple"]
+            )
+            hovered = qtheme.state(
+                palette["surface_container_lowest"], palette["on_surface"], qtheme.STATE["hover"]
+            )
+            with self.subTest(theme=theme, layer="selected"):
+                self.assertGreaterEqual(
+                    qtheme.contrast_ratio(palette["on_surface"], selected), BODY_MIN
+                )
+            with self.subTest(theme=theme, layer="hover"):
+                self.assertGreaterEqual(
+                    qtheme.contrast_ratio(palette["on_surface"], hovered), BODY_MIN
+                )
+
+    def test_adjacent_roles_stay_distinct(self):
+        for theme in (qtheme.THEME_LIGHT, qtheme.THEME_DARK):
+            palette = qtheme.palette(theme)
+            for first, second in DISTINCT_ROLES:
+                with self.subTest(theme=theme, roles=f"{first}/{second}"):
+                    self.assertNotEqual(palette[first], palette[second])
+
+
 if __name__ == "__main__":
     unittest.main()

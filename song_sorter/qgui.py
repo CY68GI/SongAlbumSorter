@@ -193,12 +193,14 @@ class MainWindow(QMainWindow):
     def __init__(self, initial_folder: str | None = None):
         super().__init__()
         self.config = self._load_config()
-        self.theme_name = (
+        # 先把主题落到 qtheme（设计 D4）：后面建的每个自绘控件在构造时就取到它，
+        # 不必等 apply_theme 跑完再回头补刷。
+        self.theme_name = qtheme.set_current(
             self.config.get("theme")
             if self.config.get("theme") in qtheme.THEME_CHOICES
             else qtheme.THEME_LIGHT
         )
-        self.palette = qtheme.palette(self.theme_name)
+        self.palette = qtheme.current_palette()
         self.items: list = []
         self.current_root: Path | None = None
         self.root_total: int | None = None
@@ -557,18 +559,14 @@ class MainWindow(QMainWindow):
     # ---------- 主题 ----------
 
     def apply_theme(self, name: str) -> None:
-        self.theme_name = name if name in qtheme.THEME_CHOICES else qtheme.THEME_LIGHT
-        self.palette = qtheme.palette(self.theme_name)
+        # 幂等且顺序无关（设计 D4）：先落当前主题，再让每个存活控件自己取新调色板。
+        # 不再从主窗口往下 findChildren——那会漏掉“还没挂进布局”与“独立顶层窗口”的控件。
+        self.theme_name = qtheme.set_current(name)
+        self.palette = qtheme.current_palette()
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(m3widgets.stylesheet(self.palette))
-        self.table.set_palette(self.palette)
-        for widget in self.findChildren(QWidget):
-            setter = getattr(widget, "set_palette", None)
-            if callable(setter) and widget is not self.table:
-                setter(self.palette)
-        for field in (self.folder_edit, self.conflict_box, self.unknown_box, self.batch_edit):
-            field.set_palette(self.palette, "surface_container_low")
+        m3widgets.apply_palette_everywhere(self.palette)
         self._sync_theme_button()
         self._sync_app_icon()
         if self.isVisible():

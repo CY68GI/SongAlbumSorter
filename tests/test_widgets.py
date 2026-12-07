@@ -1239,5 +1239,71 @@ class TableTest(unittest.TestCase):
         self.assertTrue(has_color(image, LIGHT["primary"], tolerance=60) or has_color(image, LIGHT["on_surface"]))
 
 
+class ThemeAdoptionTest(unittest.TestCase):
+    """控件在创建时就取当前主题，切换时由登记表统一重刷（设计 D2 / D4）。
+
+    这条用例锁的是用户截图里那个缺陷：启动即深色时「目录结构」分段按钮仍是浅色，
+    要手动再切一次主题才恢复。
+    """
+
+    def setUp(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def tearDown(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def test_widget_created_after_switch_adopts_current_theme(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+        light_btn = m3widgets.M3Button("浅")
+        self.assertEqual(light_btn._palette["surface"], LIGHT["surface"])
+
+        qtheme.set_current(qtheme.THEME_DARK)
+        for widget in (
+            m3widgets.M3Button("深"),
+            m3widgets.M3SegmentedButton(["甲", "乙"]),
+            m3widgets.M3Switch(),
+            m3widgets.M3TextField("路径"),
+            m3widgets.M3Chip("12"),
+        ):
+            self.assertEqual(widget._palette["surface"], DARK["surface"], type(widget).__name__)
+            widget.deleteLater()
+
+    def test_segment_children_adopt_current_theme(self):
+        qtheme.set_current(qtheme.THEME_DARK)
+        box = m3widgets.M3SegmentedButton(["只分专辑一层", "歌手 / 专辑 两层"])
+        segments = box.findChildren(m3widgets._M3Segment)
+        self.assertEqual(len(segments), 2)
+        for segment in segments:
+            self.assertEqual(segment._palette["surface"], DARK["surface"])
+        box.deleteLater()
+
+    def test_apply_everywhere_updates_existing_widgets(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+        first = m3widgets.M3Button("一")
+        second = m3widgets.M3Switch()
+        updated = m3widgets.apply_palette_everywhere(DARK)
+        self.assertGreaterEqual(updated, 2)
+        self.assertEqual(first._palette["surface"], DARK["surface"])
+        self.assertEqual(second._palette["surface"], DARK["surface"])
+        first.deleteLater()
+        second.deleteLater()
+
+    def test_apply_everywhere_survives_destroyed_widget(self):
+        """关掉对话框后包装对象可能还留在表里；重刷不能因此抛异常。"""
+        import shiboken6
+
+        qtheme.set_current(qtheme.THEME_LIGHT)
+        host = QWidget()
+        doomed = m3widgets.M3Button("临时", "filled", parent=host)
+        survivor = m3widgets.M3Button("留下", "filled", parent=host)
+        shiboken6.delete(host)
+        with self.assertRaises(RuntimeError):
+            doomed.update()
+        updated = m3widgets.apply_palette_everywhere(DARK)
+        self.assertGreaterEqual(updated, 0)
+        self.assertEqual(survivor._palette["surface"], DARK["surface"])
+        self.assertNotIn(doomed, m3widgets.live_widgets())
+
+
 if __name__ == "__main__":
     unittest.main()

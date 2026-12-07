@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -19,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from song_sorter import m3widgets, qgui, qtheme  # noqa: E402
 
@@ -448,6 +449,118 @@ class ScrollBarTest(unittest.TestCase):
         self.assertIn("margin: 2px;", hover)
         self.assertEqual(qtheme.METRICS["scrollbar_hover"], 12 - 2 * 2)
         self.assertIn("background: transparent;", css[css.index("QScrollBar:vertical {") :][:120])
+
+
+class ColdStartDarkTest(unittest.TestCase):
+    """启动即深色时每个控件都按深色板画（设计 D2 的验收点）。
+
+    这是用户截图里那个缺陷的回归用例：目录结构分段按钮与移动歌词开关在启动时
+    仍用浅色默认值，要手动再切一次主题才恢复。
+    """
+
+    def setUp(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def tearDown(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def _dark_window(self) -> qgui.MainWindow:
+        folder = Path(tempfile.mkdtemp(prefix="sas-dark-"))
+        qgui.CONFIG_DIR = folder
+        qgui.CONFIG_FILE = folder / "config.json"
+        qgui.CONFIG_FILE.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+        app = _app()
+        win = qgui.MainWindow()
+        win.resize(1180, 820)
+        win.show()
+        app.processEvents()
+        return win
+
+    def test_every_painted_widget_uses_dark_palette(self):
+        win = self._dark_window()
+        dark = qtheme.PALETTES["dark"]
+        self.assertEqual(win.theme_name, qtheme.THEME_DARK)
+        self.assertEqual(win.palette["surface"], dark["surface"])
+        offenders = []
+        candidates = list(win.findChildren(QWidget))
+        candidates += [win.structure_block, win.structure_box, win.lyrics_block, win.lyrics_switch]
+        for widget in candidates:
+            palette = getattr(widget, "_palette", None)
+            if isinstance(palette, dict) and palette.get("surface") != dark["surface"]:
+                offenders.append(f"{type(widget).__name__}:{palette.get('surface')}")
+        self.assertEqual(offenders, [])
+        win.close()
+
+    def test_segmented_button_both_segments_are_dark(self):
+        win = self._dark_window()
+        dark = qtheme.PALETTES["dark"]
+        segments = win.structure_box.findChildren(m3widgets._M3Segment)
+        self.assertEqual(len(segments), 2)
+        for segment in segments:
+            self.assertEqual(segment._palette["surface"], dark["surface"])
+            # 未选中段的文字与底色必须真的分得开（用户看到的就是这一段整块消失）
+            self.assertGreaterEqual(qtheme.contrast_ratio(dark["on_surface"], segment._palette["surface"]), 3.0)
+        self.assertEqual(
+            segments[0]._palette["on_secondary_container"],
+            dark["on_secondary_container"],
+        )
+        win.close()
+
+    def test_switch_is_dark(self):
+        win = self._dark_window()
+        self.assertEqual(win.lyrics_switch._palette["surface"], qtheme.PALETTES["dark"]["surface"])
+        win.close()
+
+
+class RecordsDialogThemeTest(unittest.TestCase):
+    """整理记录是独立顶层窗口，主窗口的 findChildren 看不到它（设计 D3）。"""
+
+    def setUp(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def tearDown(self):
+        qtheme.set_current(qtheme.THEME_LIGHT)
+
+    def _open_records(self, theme: str):
+        folder = Path(tempfile.mkdtemp(prefix="sas-records-"))
+        qgui.CONFIG_DIR = folder
+        qgui.CONFIG_FILE = folder / "config.json"
+        qgui.CONFIG_FILE.write_text(json.dumps({"theme": theme}), encoding="utf-8")
+        app = _app()
+        win = qgui.MainWindow()
+        win.resize(1180, 820)
+        win.show()
+        app.processEvents()
+        win.current_root = Path(tempfile.mkdtemp(prefix="sas-records-root-"))
+        win.open_records()
+        app.processEvents()
+        return win, win._records
+
+    def test_dialog_opens_dark_on_cold_start(self):
+        win, dialog = self._open_records("dark")
+        dark = qtheme.PALETTES["dark"]
+        self.assertEqual(dialog.palette["surface"], dark["surface"])
+        for widget in (dialog.undo_btn, dialog.close_btn, dialog.dialogs):
+            self.assertEqual(widget._palette["surface"], dark["surface"], type(widget).__name__)
+        self.assertEqual(dialog.batch_list.itemDelegate().base, dark["surface_container_low"])
+        dialog.close()
+        win.close()
+
+    def test_open_dialog_follows_theme_switch(self):
+        win, dialog = self._open_records("light")
+        light = qtheme.PALETTES["light"]
+        self.assertEqual(dialog.undo_btn._palette["surface"], light["surface"])
+        win.toggle_theme()
+        app = _app()
+        app.processEvents()
+        dark = qtheme.PALETTES["dark"]
+        self.assertEqual(dialog.palette["surface"], dark["surface"])
+        self.assertEqual(dialog.undo_btn._palette["surface"], dark["surface"])
+        self.assertEqual(dialog.close_btn._palette["surface"], dark["surface"])
+        self.assertEqual(dialog.dialogs._palette["surface"], dark["surface"])
+        self.assertEqual(dialog.batch_list.itemDelegate().base, dark["surface_container_low"])
+        dialog.close()
+        win.close()
 
 
 if __name__ == "__main__":

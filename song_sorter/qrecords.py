@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from . import qtheme
 from .executor import JournalSummary, human_size, list_summaries, read_journal, undo_journal
-from .m3widgets import M3Button, M3DialogHost, M3IconButton, ui_font
+from .m3widgets import M3Button, M3DialogHost, M3IconButton, track, ui_font
 
 SIDEBAR_WIDTH = 240
 LIST_ROW = 64
@@ -124,13 +124,16 @@ class _DragHeader(QWidget):
 
 
 class RecordsDialog(QDialog):
-    def __init__(self, app, parent=None):
+    def __init__(
+        self, app, parent=None, palette: dict[str, str] | None = None
+    ):
         super().__init__(parent)
         self.app = app
         self.folder = Path(app.current_root)
         self.summaries: list[JournalSummary] = []
         self.details: dict[str, list[tuple[str, str]]] = {}
-        self.palette = getattr(app, "palette", qtheme.palette(qtheme.THEME_LIGHT))
+        # 不再从主窗口的 palette 属性上偷：显式传入，不给就取当前主题（设计 D3）。
+        self.palette = palette if palette is not None else qtheme.current_palette()
 
         self.setWindowTitle(f"整理记录 · {self.folder.name}")
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
@@ -232,6 +235,10 @@ class RecordsDialog(QDialog):
         body.addLayout(foot)
 
         self.dialogs = M3DialogHost(self.card)
+        # 这个窗口是独立顶层窗口，主窗口的 findChildren 看不到它；自己登记进来，
+        # 主题切换时由组件层的登记表统一重刷（设计 D3）。
+        track(self)
+        self.set_palette(self.palette)
         self._sync_buttons()
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -349,6 +356,11 @@ class RecordsDialog(QDialog):
         self._say(f"还原失败：{exc}", error=True)
 
     def set_palette(self, palette: dict[str, str]) -> None:
-        self.palette = palette
+        self.palette = dict(palette)
         self._delegate().set_palette(palette)
+        # 撤销 / 关闭按钮与对话框宿主不随样式表变色，得自己把新色板递下去。
+        for widget in (self.undo_btn, self.close_btn, self.dialogs):
+            setter = getattr(widget, "set_palette", None)
+            if setter is not None:
+                setter(palette)
         self.batch_list.viewport().update()

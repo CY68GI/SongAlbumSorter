@@ -272,6 +272,28 @@ def palette(theme: str) -> dict[str, str]:
     return PALETTES.get(theme, PALETTES[THEME_LIGHT])
 
 
+# 当前生效的主题（设计 D1）：自绘控件在构造时从这里取调色板，
+# 而不是各自写死浅色再等外部补刷——否则漏一次遍历就留下旧主题色。
+_CURRENT_THEME = THEME_LIGHT
+
+
+def set_current(theme: str) -> str:
+    """记下当前生效的主题；未知主题回落到浅色。返回实际生效的值。"""
+    global _CURRENT_THEME
+    _CURRENT_THEME = theme if theme in PALETTES else THEME_LIGHT
+    return _CURRENT_THEME
+
+
+def current() -> str:
+    """当前生效的主题名。"""
+    return _CURRENT_THEME
+
+
+def current_palette() -> dict[str, str]:
+    """当前生效主题的整套色角色。"""
+    return PALETTES[_CURRENT_THEME]
+
+
 def _rgb(color: str) -> tuple[int, int, int]:
     text = color.lstrip("#")
     return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
@@ -298,6 +320,23 @@ def radius(shape: str, height: int | None = None) -> int:
     if value >= 0:
         return value
     return max(0, int(height or 0) // 2)
+
+
+def relative_luminance(color: str) -> float:
+    """WCAG 2.x 相对亮度（已按 sRGB 反伽马）。只用于对比度校验，不参与绘制。"""
+    channels = []
+    for value in _rgb(color):
+        c = value / 255.0
+        channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    r, g, b = channels
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    """WCAG 2.x 对比度，1.0–21.0。正文要求 ≥4.5，次要文字 ≥3.0。"""
+    a, b = relative_luminance(first), relative_luminance(second)
+    lighter, darker = (a, b) if a >= b else (b, a)
+    return (lighter + 0.05) / (darker + 0.05)
 
 
 def elevation_tint(level: int) -> float:

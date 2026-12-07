@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import weakref
 from string import Template
 
 from PySide6.QtCore import (
@@ -65,6 +66,55 @@ COLUMNS = ("移动", "文件名", "歌手", "专辑", "目标文件夹", "说明
 COL_SELECT, COL_NAME, COL_ARTIST, COL_ALBUM, COL_TARGET, COL_NOTE = range(6)
 ROW_HEIGHT = qtheme.METRICS["row"]
 HEADER_HEIGHT = 40
+
+
+# ---------------------------------------------------------------- 当前主题
+#
+# 每个自绘控件在构造时把当前主题的调色板抄进 ``self._palette``，并把自己登记进
+# 这张弱引用表。主题切换靠遍历这张表，不再从主窗口往下 ``findChildren``——
+# 那种做法会漏掉"应用主题时还没挂进布局"的控件（设计 D2）。
+_LIVE_WIDGETS: "weakref.WeakSet[QWidget]" = weakref.WeakSet()
+
+
+def track(widget: QWidget) -> None:
+    """把自己画、但不属于组件层的宿主登记进来。
+
+    整理记录对话框这类独立顶层窗口不在主窗口的子树上，主题切换时需要一个
+    不依赖树形的通道（设计 D3）。
+    """
+    _LIVE_WIDGETS.add(widget)
+
+
+def _adopt(widget: QWidget) -> dict[str, str]:
+    """构造时取当前主题并登记；返回值由调用方存进 ``_palette``。"""
+    track(widget)
+    return qtheme.current_palette()
+
+
+def live_widgets() -> list[QWidget]:
+    """当前存活、跟随主题重刷的自绘控件。"""
+    return list(_LIVE_WIDGETS)
+
+
+def apply_palette_everywhere(palette: dict[str, str]) -> int:
+    """把调色板刷到每个存活控件上，返回刷新的个数。
+
+    已销毁的 C++ 对象（关掉的对话框留下的包装对象）调方法会抛 ``RuntimeError``，
+    捕获后从表里剔掉，避免一次主题切换被一具尸体打断（设计 D2 的风险项）。
+    """
+    updated = 0
+    for widget in list(_LIVE_WIDGETS):
+        setter = getattr(widget, "set_palette", None)
+        if setter is None:
+            _LIVE_WIDGETS.discard(widget)
+            continue
+        try:
+            setter(palette)
+        except RuntimeError:
+            _LIVE_WIDGETS.discard(widget)
+            continue
+        updated += 1
+    return updated
 
 
 # ---------------------------------------------------------------- 字体与颜色
@@ -384,7 +434,7 @@ class M3Paper(QFrame):
 
     def __init__(self, parent: QWidget | None = None, label: str = ""):
         super().__init__(parent)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._label = label
         self._stroke_role = "outline_variant"
         self._fill_role = "surface_container_lowest"
@@ -729,7 +779,7 @@ class M3Menu(QMenu):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self.setWindowFlag(Qt.FramelessWindowHint, True)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self._sync_padding()
@@ -832,7 +882,7 @@ class _M3Interactive:
     """
 
     def _init_interaction(self) -> None:
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._hover = False
         self._pressed = False
         self._focused = False
@@ -1334,7 +1384,7 @@ class M3Labeled(QWidget):
         super().__init__(parent)
         self._label = label
         self.child = child
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._notch_role = "surface_container_low"
         self.setFixedHeight(qtheme.METRICS["text_field"])
         layout = QVBoxLayout(self)
@@ -1390,7 +1440,7 @@ class M3Chip(QLabel):
     def __init__(self, text: str = "", accent: bool = False, parent: QWidget | None = None):
         super().__init__(text, parent)
         self._accent = bool(accent)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self.setObjectName("m3ChipAccent" if accent else "m3Chip")
         self.setFixedHeight(qtheme.METRICS["chip"])
         self.setAlignment(Qt.AlignCenter)
@@ -1506,7 +1556,7 @@ class M3TextField(QWidget):
     def __init__(self, label: str = "", text: str = "", parent: QWidget | None = None):
         super().__init__(parent)
         self._label = label
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._hover = False
         self._focused = False
         self._notch_role = "surface_container_low"
@@ -1540,9 +1590,10 @@ class M3TextField(QWidget):
     def setClearButtonEnabled(self, enabled: bool) -> None:
         self.edit.setClearButtonEnabled(enabled)
 
-    def set_palette(self, palette: dict[str, str], notch_role: str = "surface_container_low") -> None:
+    def set_palette(self, palette: dict[str, str], notch_role: str | None = None) -> None:
         self._palette = palette
-        self._notch_role = notch_role
+        if notch_role is not None:  # 不传就保留原来的角色，避免统一重刷时被重置
+            self._notch_role = notch_role
         self.update()
 
     def set_label(self, text: str) -> None:
@@ -1677,7 +1728,7 @@ class M3Select(QWidget):
         self._label = label
         self._items: list[str] = list(items or [])
         self._index = 0 if self._items else -1
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._notch_role = "surface_container_low"
         self._hover = False
         self._focused = False
@@ -1717,9 +1768,10 @@ class M3Select(QWidget):
         if text in self._items:
             self.setCurrentIndex(self._items.index(text), emit=emit)
 
-    def set_palette(self, palette: dict[str, str], notch_role: str = "surface_container_low") -> None:
+    def set_palette(self, palette: dict[str, str], notch_role: str | None = None) -> None:
         self._palette = palette
-        self._notch_role = notch_role
+        if notch_role is not None:  # 不传就保留原来的角色，避免统一重刷时被重置
+            self._notch_role = notch_role
         self.update()
 
     def border_state(self) -> tuple[float, str]:
@@ -2028,7 +2080,7 @@ class M3SegmentedButton(QWidget):
         self.row = QHBoxLayout(self)
         self.row.setContentsMargins(0, 0, 0, 0)
         self.row.setSpacing(0)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self.setFixedHeight(qtheme.METRICS["segmented"])
         # 整组算一个 Tab 停留点，左右方向键在段之间切换
         self.setFocusPolicy(Qt.StrongFocus)
@@ -2160,7 +2212,7 @@ class M3Switch(QWidget):
         super().__init__(parent)
         self._checked = bool(checked)
         self._position = 1.0 if checked else 0.0
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._hover = False
         self._pressed = False
         self._focused = False
@@ -2380,7 +2432,7 @@ class M3CheckBox(QWidget):
         super().__init__(parent)
         self._text = text
         self._checked = bool(checked)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._hover = False
         self._focused = False
         self.setCursor(Qt.PointingHandCursor)
@@ -2504,7 +2556,7 @@ class M3LinearProgress(QWidget):
 
     def __init__(self, parent: QWidget | None = None, *, indeterminate: bool = True):
         super().__init__(parent)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._value = 0.0
         self._indeterminate = indeterminate
         self._phase = 0.0
@@ -2589,7 +2641,7 @@ class M3Snackbar(QFrame):
         self.setObjectName("m3Snackbar")
         self.setFixedHeight(qtheme.METRICS["snackbar"])
         self.setMinimumWidth(280)
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 0, 8, 0)
         row.setSpacing(8)
@@ -2657,7 +2709,7 @@ class M3DialogHost(QWidget):
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setObjectName("m3DialogHost")
-        self._palette = qtheme.PALETTES[qtheme.THEME_LIGHT]
+        self._palette = _adopt(self)
         self._result = False
         self._loop: QEventLoop | None = None
         self._buttons: list[M3Button] = []
@@ -3110,6 +3162,7 @@ class TrackTable(QTableView):
         # 焦点环画在覆盖层里：视口是子控件，父级 paintEvent 画的环会被它盖住
         self._focused = False
         self.ring = FocusRingOverlay(self, palette, shape="medium")
+        _LIVE_WIDGETS.add(self)  # 主题切换时由登记表统一重刷（设计 D2）
 
     def set_palette(self, palette: dict[str, str], surface_role: str | None = None) -> None:
         self.delegate_.set_palette(palette, surface_role if surface_role is not None else self.surface_role)
