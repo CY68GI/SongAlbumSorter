@@ -1,4 +1,4 @@
-"""应用图标的测试：图案几何、七档尺寸、深色配色、以及打包用 .ico 的结构。"""
+"""应用图标的测试：图案几何、七档尺寸、品牌配色、以及打包用 .ico 的结构。"""
 
 from __future__ import annotations
 
@@ -22,21 +22,68 @@ from song_sorter import appicon, qtheme  # noqa: E402
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
+# 三层判定的色相区间（design.md D7）。音符渐变末端 #ff5f6d 的色相约 355°，
+# 所以暖色带除了 15°–50° 还接受 345°–360°。
+FOLDER_HUE = (195.0, 225.0)
+NOTE_HUE = (15.0, 50.0)
+NOTE_HUE_WRAP = 345.0
+MIN_SATURATION = 40
+PLATE_TOLERANCE = 6
+
 
 def setUpModule() -> None:
     # 整个测试进程共用一个 QApplication，避免和 test_theme 抢实例
     QApplication.instance() or QApplication([])
 
 
-def ink_pixels(img: QImage, min_alpha: int = 128) -> list[tuple[int, int]]:
-    """返回图案色（白色）像素坐标；底板和透明区都不算。"""
-    out: list[tuple[int, int]] = []
+def _is_plate(color: QColor) -> bool:
+    target = QColor(appicon.ICON_PLATE)
+    return (
+        abs(color.red() - target.red()) <= PLATE_TOLERANCE
+        and abs(color.green() - target.green()) <= PLATE_TOLERANCE
+        and abs(color.blue() - target.blue()) <= PLATE_TOLERANCE
+    )
+
+
+def _is_folder(color: QColor) -> bool:
+    if color.saturation() < MIN_SATURATION:
+        return False
+    low, high = FOLDER_HUE
+    return low <= color.hue() <= high
+
+
+def _is_note(color: QColor) -> bool:
+    if color.saturation() < MIN_SATURATION:
+        return False
+    hue = color.hue()
+    low, high = NOTE_HUE
+    return low <= hue <= high or hue >= NOTE_HUE_WRAP
+
+
+def classify(img: QImage, min_alpha: int = 128) -> dict[str, list[tuple[int, int]]]:
+    """把图案像素分成三层：folder / note / other；底板与透明区都不返回。
+
+    ``other`` 是抗锯齿混出的低饱和过渡色，只用于核对包围盒，不要求归零。
+    """
+    out: dict[str, list[tuple[int, int]]] = {"folder": [], "note": [], "other": []}
     for y in range(img.height()):
         for x in range(img.width()):
-            c = img.pixelColor(x, y)
-            if c.alpha() >= min_alpha and c.red() > 200 and c.green() > 200 and c.blue() > 200:
-                out.append((x, y))
+            color = img.pixelColor(x, y)
+            if color.alpha() < min_alpha or _is_plate(color):
+                continue
+            if _is_folder(color):
+                out["folder"].append((x, y))
+            elif _is_note(color):
+                out["note"].append((x, y))
+            else:
+                out["other"].append((x, y))
     return out
+
+
+def bbox(points: list[tuple[int, int]]) -> tuple[int, int, int, int]:
+    xs = [x for x, _ in points]
+    ys = [y for _, y in points]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def first_opaque_x(img: QImage, y: int, min_alpha: int = 128) -> int:
@@ -47,25 +94,40 @@ def first_opaque_x(img: QImage, y: int, min_alpha: int = 128) -> int:
 
 
 class GlyphTest(unittest.TestCase):
-    def test_small_size_keeps_note_shape(self):
-        """16 px 只画音符：图案必须比底板小，且比宽更高（符干 + 符头）。"""
-        ink = ink_pixels(appicon.image(16))
-        self.assertGreaterEqual(len(ink), 20, "16 px 的图案要有足够墨量才看得清")
-        xs = [x for x, _ in ink]
-        ys = [y for _, y in ink]
-        left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
-        self.assertGreater(bottom - top, right - left, "音符应上下长于左右（符头 + 符干）")
-        self.assertGreaterEqual(left, 3, "图案应留出底板边距")
-        self.assertLessEqual(right, 12, "图案应留出底板边距")
+    def test_small_size_keeps_both_colors(self):
+        """16 px 也要同时看到文件夹蓝和音符暖色，否则缩小后糊成一块。"""
+        layers = classify(appicon.image(16))
+        self.assertGreaterEqual(len(layers["folder"]), 20, "16 px 的文件夹色太少")
+        self.assertGreaterEqual(len(layers["note"]), 8, "16 px 的音符色太少")
 
     def test_plate_visible_outside_glyph(self):
         """图案外接框以外仍是纯底板色，说明底板没被图案盖满。"""
         size = 256
         img = appicon.image(size)
-        plate = QColor(qtheme.PALETTES[qtheme.THEME_LIGHT]["primary"]).name()
+        plate = QColor(appicon.ICON_PLATE).name()
         mid = size // 2
         for x, y in ((mid, 12), (mid, size - 13), (12, mid), (size - 13, mid)):
             self.assertEqual(img.pixelColor(x, y).name(), plate, f"({x},{y}) 应为底板色")
+
+    def test_glyph_bbox_and_margins(self):
+        """图案外接框 ≤68%，四边留白 ≥12%（design.md D4）。
+
+        只在 256 px 上断言：小尺寸的抗锯齿会把包围盒往外推一两个像素，
+        比例断言在小图上没有意义。
+        """
+        size = 256
+        layers = classify(appicon.image(size))
+        ink = layers["folder"] + layers["note"] + layers["other"]
+        left, top, right, bottom = bbox(ink)
+        width = right - left + 1
+        height = bottom - top + 1
+
+        self.assertLessEqual(width / size, 0.68, f"图案宽 {width} 超过 68%")
+        self.assertLessEqual(height / size, 0.68, f"图案高 {height} 超过 68%")
+        self.assertGreaterEqual(left / size, 0.12, f"左留白 {left} 不足 12%")
+        self.assertGreaterEqual(top / size, 0.12, f"上留白 {top} 不足 12%")
+        self.assertGreaterEqual((size - 1 - right) / size, 0.12, f"右留白不足 12%")
+        self.assertGreaterEqual((size - 1 - bottom) / size, 0.12, f"下留白不足 12%")
 
     def test_corner_radius_is_22_5_percent(self):
         img = appicon.image(256)
@@ -82,16 +144,11 @@ class GlyphTest(unittest.TestCase):
         for x, y in ((0, 0), (63, 0), (0, 63), (63, 63)):
             self.assertEqual(img.pixelColor(x, y).alpha(), 0, f"({x},{y}) 应透明")
 
-    def test_dark_theme_uses_dark_primary(self):
+    def test_theme_is_ignored(self):
+        """图标自带品牌色，浅色与深色渲染必须逐像素一致。"""
         light = appicon.image(64, qtheme.THEME_LIGHT)
         dark = appicon.image(64, qtheme.THEME_DARK)
-        center = 32
-        light_plate = light.pixelColor(6, 6).name()
-        dark_plate = dark.pixelColor(6, 6).name()
-        self.assertEqual(light_plate, qtheme.PALETTES[qtheme.THEME_LIGHT]["primary"])
-        self.assertEqual(dark_plate, qtheme.PALETTES[qtheme.THEME_DARK]["primary"])
-        self.assertNotEqual(light_plate, dark_plate)
-        self.assertIsNotNone(center)
+        self.assertEqual(light, dark)
 
 
 class IconTest(unittest.TestCase):
