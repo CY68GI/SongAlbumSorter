@@ -2857,6 +2857,7 @@ class M3DialogHost(QWidget):
         self._result = False
         self._reposition()
         self.show()
+        self._card.show()
         self.raise_()
         self.grabKeyboard()
         self.setFocus(Qt.PopupFocusReason)
@@ -2870,6 +2871,7 @@ class M3DialogHost(QWidget):
         finally:
             self.releaseKeyboard()
             self._loop = None
+            self._card.hide()
             self.hide()
         return self._result
 

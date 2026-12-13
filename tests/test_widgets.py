@@ -932,6 +932,21 @@ class DialogHostTest(unittest.TestCase):
         QTimer.singleShot(0, lambda: self.host.cancel_button().click())
         self.assertFalse(self.host.ask("开始整理", "将移动 5 首"))
 
+    def test_card_and_buttons_are_visible_while_open(self):
+        seen = {}
+
+        def inspect():
+            seen["host"] = self.host.isVisible()
+            seen["card"] = self.host.card.isVisible()
+            seen["confirm"] = self.host.confirm_button().isVisible()
+            seen["cancel"] = self.host.cancel_button().isVisible()
+            self.host.answer(False)
+
+        QTimer.singleShot(0, inspect)
+        self.assertFalse(self.host.ask("开始整理", "将移动 5 首", "执行移动", "取消"))
+        self.assertEqual(seen, {"host": True, "card": True, "confirm": True, "cancel": True})
+        self.assertFalse(self.host.card.isVisible())
+
     def test_escape_cancels(self):
         QTimer.singleShot(0, lambda: QTest.keyClick(self.host, Qt.Key_Escape))
         self.assertFalse(self.host.ask("开始整理", "将移动 5 首"))
