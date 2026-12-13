@@ -5,3 +5,6 @@ dist/
 *.spec
 .song_sorter/
 node_modules/
+
+# 本地参考资料：只在开发机保留，不入库
+/docs/local/
