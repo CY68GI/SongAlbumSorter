@@ -17,9 +17,9 @@ from __future__ import annotations
 import argparse
 import ctypes
 import ctypes.wintypes
+import json
 import os
 import shutil
-import struct
 import sys
 import tempfile
 import time
@@ -29,42 +29,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tests.fixtures import make_library  # noqa: E402
+
 MEMORY_LIMIT_MB = 10.0
 FIRST_PAINT_LIMIT_MS = 300.0
 RIPPLE_FRAME_LIMIT_MS = 2.0
 SHADOW_FRAME_LIMIT_MS = 1.0
-
-
-# ---------------------------------------------------------------- 合成曲库
-
-def _block(kind: int, payload: bytes, last: bool = False) -> bytes:
-    header = bytes([(0x80 if last else 0) | kind])
-    return header + struct.pack(">I", len(payload))[1:] + payload
-
-
-def tiny_flac(album: str, artist: str, title: str) -> bytes:
-    """最小可解析 FLAC：采样率/声道/位深/总样本数齐全，否则 mutagen 会拒读。"""
-    tail = (44100 << 44) | (1 << 41) | (15 << 36) | 44100
-    streaminfo = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + tail.to_bytes(8, "big") + b"\x00" * 16
-    assert len(streaminfo) == 34
-    pairs = (("ALBUM", album), ("ARTIST", artist), ("TITLE", title))
-    comment = struct.pack("<I", 5) + b"bench" + struct.pack("<I", len(pairs))
-    for key, value in pairs:
-        raw = f"{key}={value}".encode("utf-8")
-        comment += struct.pack("<I", len(raw)) + raw
-    return b"fLaC" + _block(0, streaminfo) + _block(4, comment, last=True)
-
-
-def make_library(folder: Path, count: int, per_album: int = 10) -> Path:
-    folder.mkdir(parents=True, exist_ok=True)
-    for index in range(count):
-        album = f"专辑 {index // per_album + 1:03d}"
-        artist = f"歌手 {index % 7 + 1}"
-        title = f"曲目 {index + 1:04d}"
-        path = folder / f"{title} - {artist}.flac"
-        if not path.exists():
-            path.write_bytes(tiny_flac(album, artist, title))
-    return folder
 
 
 # ---------------------------------------------------------------- 内存
@@ -129,6 +99,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--keep", action="store_true", help="保留本次生成的曲库")
     parser.add_argument("--count", type=int, default=1000, help="行数，默认 1000")
     parser.add_argument("--platform", default="offscreen", help="Qt 平台插件，默认 offscreen")
+    parser.add_argument("--json", action="store_true", help="结尾额外打印一行 JSON 摘要，供校验脚本解析")
     args = parser.parse_args(argv)
 
     os.environ.setdefault("QT_QPA_PLATFORM", args.platform)
@@ -241,6 +212,27 @@ def main(argv: list[str]) -> int:
     print(f"首屏 ≤ {FIRST_PAINT_LIMIT_MS:.0f} ms：{'通过' if paint_ok else '超标'}")
     print(f"涟漪单帧 ≤ {RIPPLE_FRAME_LIMIT_MS:.0f} ms：{'通过' if ripple_ok else '超标'}")
     print(f"FAB 复绘 ≤ {SHADOW_FRAME_LIMIT_MS:.0f} ms：{'通过' if shadow_ok else '超标'}")
+
+    payload = {
+        "count": len(items),
+        "scan_ms": round(scan_ms, 2),
+        "plan_ms": round(plan_ms, 2),
+        "model_ms": round(model_ms, 2),
+        "first_paint_ms": round(first_paint_ms, 2),
+        "scroll_ms": round(scroll_ms, 2),
+        "memory_increase_mb": round(increase, 2),
+        "ripple_ms": round(ripple_ms, 3),
+        "shadow_ms": round(shadow_ms, 3),
+        "limits": {
+            "memory_mb": MEMORY_LIMIT_MB,
+            "first_paint_ms": FIRST_PAINT_LIMIT_MS,
+            "ripple_ms": RIPPLE_FRAME_LIMIT_MS,
+            "shadow_ms": SHADOW_FRAME_LIMIT_MS,
+        },
+        "ok": bool(memory_ok and paint_ok and ripple_ok and shadow_ok),
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
 
     win.close()
     if args.keep or args.dir:

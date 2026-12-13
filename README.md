@@ -212,19 +212,38 @@ git switch main              :: 回到最新
 
 1. 改 `song_sorter/__init__.py` 的 `__version__`；
 2. 在 `CHANGELOG.md` 顶部加一条（新增 / 变更 / 修复）；
-3. `python -m unittest discover -s tests` 与 `python tests/gui_check.py` 跑一遍；
+3. `python tools/verify.py --release` 跑一遍（单元、界面自检、打包、exe 冒烟与性能基准）；
 4. 按下面的命令重新打包 exe；
 5. `git add -A && git commit -m "1.x.x ..."`，再 `git tag -a v1.x.x -m "..."`。
+
+CI（GitHub Actions，`.github/workflows/test.yml`）：
+
+- 推到分支 → `--fast`（单元与离屏渲染）；
+- 合并请求 → `--full`（加合成曲库上的界面自检）；
+- 推送 `v*` 标签或手动 `workflow_dispatch` → `--release`（加打包、exe 冒烟与 1000 行基准），exe 与报告作为 artifact 上传。
+
+任何一层失败都会让流水线变红，不要合并；本地先用同样的命令自查。
 
 ## 开发
 
 ```bat
 pip install -r requirements.txt
-python -m unittest discover -s tests     :: 162 个单元测试（含界面组件与 150% 缩放）
-python tests/gui_check.py "D:\测试曲库"   :: 图形界面自检（会真的移动再撤销，含 Esc 取消与记录撤销）
-python tests/bench_render.py             :: 1000 行基准：首屏耗时与常驻内存
-python build.py                          :: 打包 GUI + CLI，文件名自动带版本号
+python tools/verify.py --fast            :: 单元与离屏渲染测试（约 30 秒）
+python tools/verify.py --full            :: 加合成曲库上的界面自检（约 1 分钟）
+python tools/verify.py --release         :: 加打包、exe 冒烟与 1000 行基准
+python tests/bench_render.py             :: 单独看 1000 行性能数字
+python build.py                          :: 单独打包 GUI + CLI，文件名自动带版本号
 ```
+
+界面自检由 `--full` 自动调用；手工调试时也可以给它一份一次性副本：
+`python tests/gui_check.py <曲库副本>`。校验脚本会自己建临时 `APPDATA` 与曲库，
+不会碰你的真实配置。
+
+约定：
+
+- 修缺陷先写一个在修复前会失败的回归用例，再修到绿；
+- 用例只读写临时目录，不要碰真实配置与真实曲库；
+- 文档只写命令，不写用例数量。
 
 代码结构：
 
@@ -243,12 +262,15 @@ python build.py                          :: 打包 GUI + CLI，文件名自动�
 | `song_sorter/appicon.py` | 应用图标的 QPainter 画法，窗口图标与 exe 图标同源 |
 | `tools/gen_palette.py` | 开发期脚本：用 material_color_utilities 从 seed 色生成色板 |
 | `tools/gen_icon.py` | 开发期脚本：导出手写 ICO 与图标预览图 |
+| `tools/verify.py` | 统一校验入口：快速 / 完整 / 发布三档，负责环境隔离与分层调度 |
+| `tools/exe_smoke.py` | 打包冒烟：UI Automation 打开执行确认，断言对话框可见、取消无改动 |
 | `tests/test_core.py` | 命名、扫描、计划、执行/撤销、CLI 的单元测试 |
 | `tests/test_theme.py` | M3 色角色完整性、浅深一致、状态层、字阶与形状 |
 | `tests/test_icons.py` | 图标路径在 16/20/24 下都能画出像素、不越界 |
 | `tests/test_widgets.py` | 组件离屏渲染：按钮外高、焦点环、开关、勾选、表格行、对话框 |
 | `tests/test_hidpi.py` | 150% 缩放（子进程）与 Tab 顺序跟视觉顺序一致 |
-| `tests/gui_check.py` | 手动运行的界面自检（扫描/勾选/改专辑/深色/移动续批/记录撤销/上限/Esc 取消） |
+| `tests/fixtures.py` | 测试素材：迷你 FLAC、5 首合成曲库与曲库指纹 |
+| `tests/gui_check.py` | 界面场景自检（由 `--full` 调用：扫描/勾选/改专辑/深色/移动续批/记录撤销/上限/Esc 取消） |
 | `tests/bench_render.py` | 1000 行基准：首屏绘制、常驻内存、滚动 |
 
 ## 已知限制

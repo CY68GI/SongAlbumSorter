@@ -2,9 +2,11 @@
 记录撤销 / 大批量 / 上限回落 / Esc 取消。
 
 用法：
-    python tests/gui_check.py "C:/Data/Cindy_Projects/Lx_Songs"
+    python tests/gui_check.py <合成曲库目录>
 
-会真的移动再撤销（在临时副本上），结束恢复原样。确认框走应用内对话框，
+曲库由 ``tools/verify.py`` 生成；也可以手工指向一份一次性副本。脚本把
+``APPDATA`` 指到临时目录再导入应用，因此不会读写真实配置；开始与结束时
+对媒体文件取指纹，断言"移动再撤销"之后曲库回到原样。确认框走应用内对话框，
 所以检查里用 ``QTimer`` 点按钮（或按 Esc），不再 monkeypatch ``QMessageBox``。
 """
 
@@ -12,7 +14,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import struct
 import sys
 import tempfile
 import time
@@ -23,32 +24,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # 允许从任意目录运行 `python tests/gui_check.py ...`
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+# 配置隔离：真实配置只读一次用于前后校验，应用只看得到临时目录。
+# CONFIG_DIR 在 song_sorter.qgui 导入时求值，所以必须在导入前改环境变量。
+_REAL_CONFIG = Path(os.environ.get("APPDATA") or Path.home()) / "SongAlbumSorter" / "config.json"
+_REAL_CONFIG_BEFORE = _REAL_CONFIG.read_bytes() if _REAL_CONFIG.exists() else None
+_TEMP_HOME = Path(tempfile.mkdtemp(prefix="sas_gui_check_"))
+os.environ["APPDATA"] = str(_TEMP_HOME)
 
-from song_sorter import qtheme
-from song_sorter import qgui
-from song_sorter import m3widgets
-from song_sorter.qgui import CONFIG_FILE, MainWindow
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
-
-# ---------- 合成迷你 FLAC（复用 bench_render 的思路） ----------
-
-def _block(kind: int, payload: bytes, last: bool = False) -> bytes:
-    header = bytes([(0x80 if last else 0) | kind])
-    return header + struct.pack(">I", len(payload))[1:] + payload
-
-
-def tiny_flac(album: str, artist: str, title: str) -> bytes:
-    tail = (44100 << 44) | (1 << 41) | (15 << 36) | 44100
-    streaminfo = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + tail.to_bytes(8, "big") + b"\x00" * 16
-    pairs = (("ALBUM", album), ("ARTIST", artist), ("TITLE", title))
-    comment = struct.pack("<I", 5) + b"bench" + struct.pack("<I", len(pairs))
-    for key, value in pairs:
-        raw = f"{key}={value}".encode("utf-8")
-        comment += struct.pack("<I", len(raw)) + raw
-    return b"fLaC" + _block(0, streaminfo) + _block(4, comment, last=True)
+from song_sorter import qtheme  # noqa: E402
+from song_sorter import qgui  # noqa: E402
+from song_sorter import m3widgets  # noqa: E402
+from song_sorter.qgui import MainWindow  # noqa: E402
+from tests.fixtures import library_fingerprint, tiny_flac  # noqa: E402
 
 
 def pump(app: QApplication, seconds: float) -> None:
@@ -84,12 +75,9 @@ def root_flacs(folder: Path) -> int:
 
 def main(folder: str) -> int:
     app = QApplication(sys.argv)
-    try:
-        CONFIG_FILE.unlink()
-    except OSError:
-        pass
 
     source = Path(folder).resolve()
+    media_before = library_fingerprint(source)
     checks: list[str] = []
 
     # [0] 窗口图标：七档尺寸齐全，exe 图标与之同源
@@ -167,6 +155,25 @@ def main(folder: str) -> int:
     win.toggle_theme()
     pump(app, 0.3)
     assert win.theme_name == qtheme.THEME_LIGHT
+
+    # [4a] 执行确认对话框真的可见：卡片与两个按钮都显示，然后取消
+    seen: dict[str, bool] = {}
+
+    def inspect_dialog() -> None:
+        host = win.dialogs
+        seen["open"] = host.is_open()
+        seen["card"] = host.card.isVisible()
+        seen["confirm"] = bool(host.confirm_button() and host.confirm_button().isVisible())
+        seen["cancel"] = bool(host.cancel_button() and host.cancel_button().isVisible())
+        host.answer(False)
+
+    before_visible = root_flacs(source)
+    QTimer.singleShot(150, inspect_dialog)
+    win.apply()
+    pump(app, 0.4)
+    assert seen == {"open": True, "card": True, "confirm": True, "cancel": True}, seen
+    assert root_flacs(source) == before_visible, "取消后不应移动任何文件"
+    checks.append("[4a] 执行确认卡片、确认按钮、取消按钮均可见，取消后磁盘不变")
 
     # [4b] Esc 取消执行：磁盘一个文件都不动
     before = root_flacs(source)
@@ -252,6 +259,14 @@ def main(folder: str) -> int:
     assert win.batch_edit.text() == "200"
     assert "已按 200 处理" in win.notice()
     assert not win.dialogs.is_open(), "上限回落不该弹模态对话框"
+
+    # 曲库媒体文件回到原样；真实配置一个字节都没动；临时配置目录清掉。
+    assert library_fingerprint(source) == media_before, "曲库媒体文件未恢复原状"
+    if _REAL_CONFIG_BEFORE is None:
+        assert not _REAL_CONFIG.exists(), "不应创建用户的真实配置"
+    else:
+        assert _REAL_CONFIG.read_bytes() == _REAL_CONFIG_BEFORE, "真实配置被修改"
+    shutil.rmtree(_TEMP_HOME, ignore_errors=True)
 
     win.close()
     print("\n".join(checks))
