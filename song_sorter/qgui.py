@@ -15,9 +15,20 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPropertyAnimation, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QEasingCurve,
+    QModelIndex,
+    QPropertyAnimation,
+    QTimer,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
+    QProxyStyle,
+    QStyle,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -58,6 +69,46 @@ CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home()) / "SongAlbumSorter"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 BANNER_SECONDS = 6
+
+
+def system_scheme() -> str | None:
+    """系统当前配色；拿不到时返回 None，由调用方回落浅色。"""
+    app = QGuiApplication.instance()
+    if app is None:
+        return None
+    scheme = app.styleHints().colorScheme()
+    if scheme == Qt.ColorScheme.Dark:
+        return qtheme.THEME_DARK
+    if scheme == Qt.ColorScheme.Light:
+        return qtheme.THEME_LIGHT
+    return None
+
+
+def theme_preference(config: dict) -> str:
+    """配置里的主题偏好；缺失或非法值按跟随系统处理。"""
+    value = config.get("theme")
+    return value if value in qtheme.THEME_PREFERENCES else qtheme.THEME_SYSTEM
+
+
+def resolve_theme(pref: str, scheme: str | None = None) -> str:
+    """把用户偏好解析成实际生效的 light/dark；未知偏好按跟随系统处理。"""
+    if pref in qtheme.THEME_CHOICES:
+        return pref
+    return scheme if scheme in qtheme.THEME_CHOICES else qtheme.THEME_LIGHT
+
+
+class M3Style(QProxyStyle):
+    """桌面 tooltip 节奏：400ms 唤醒（M3 建议 300–500ms），其余交给基类。"""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802
+        if hint == QStyle.SH_ToolTip_WakeUpDelay:
+            return 400
+        return super().styleHint(hint, option, widget, returnData)
+
+
+def install_tooltip_style(app: QApplication) -> None:
+    base = app.style().objectName()
+    app.setStyle(M3Style(base) if base else M3Style())
 FAB_MARGIN = 16  # 可见形状到纸面边缘的距离；焦点带与阴影留白另算
 # 两区之间的间距：8dp 网格里的 16，与内容区上下外边距同档。
 ZONE_GAP = 16
@@ -151,6 +202,11 @@ class TrackTableModel(QAbstractTableModel):
             return "" if item.album == UNKNOWN_ALBUM else item.album
         if role == Qt.UserRole:
             return item
+        if role == Qt.ToolTipRole:
+            if col == self.COL_SELECT:
+                return None
+            text = self._display(item, col)
+            return text or None
         return None
 
     def setData(self, index: QModelIndex, value, role=Qt.EditRole) -> bool:
@@ -195,11 +251,8 @@ class MainWindow(QMainWindow):
         self.config = self._load_config()
         # 先把主题落到 qtheme（设计 D4）：后面建的每个自绘控件在构造时就取到它，
         # 不必等 apply_theme 跑完再回头补刷。
-        self.theme_name = qtheme.set_current(
-            self.config.get("theme")
-            if self.config.get("theme") in qtheme.THEME_CHOICES
-            else qtheme.THEME_LIGHT
-        )
+        self.theme_pref = self._theme_preference()
+        self.theme_name = qtheme.set_current(resolve_theme(self.theme_pref, system_scheme()))
         self.palette = qtheme.current_palette()
         self.items: list = []
         self.current_root: Path | None = None
@@ -221,6 +274,7 @@ class MainWindow(QMainWindow):
         self._build_shell()
         self._apply_config()
         self.apply_theme(self.theme_name)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._on_system_scheme_changed)
         self._set_density()
         self._show_empty("还没有结果。选择一个装着散装歌曲的音乐文件夹，然后点「扫描」。")
 
@@ -393,6 +447,7 @@ class MainWindow(QMainWindow):
         # 全选框在表头首列（与行首勾选框同轴），逻辑仍归主窗口
         self.select_all = self.table.select_all_widget()
         self.table.select_all_toggled.connect(self._on_select_all)
+        self.table.context_action.connect(self._on_row_action)
         self.model.set_header_slot(m3widgets.COL_SELECT, "移动")
 
         self.empty_label = QLabel("")
@@ -573,8 +628,22 @@ class MainWindow(QMainWindow):
             apply_dark_titlebar(self, self.theme_name == qtheme.THEME_DARK)
         self._place_overlays()
 
+    def _theme_preference(self) -> str:
+        return theme_preference(self.config)
+
+    def follow_system_theme(self) -> None:
+        self.theme_pref = qtheme.THEME_SYSTEM
+        self.apply_theme(resolve_theme(qtheme.THEME_SYSTEM, system_scheme()))
+        self._save_config()
+
+    def _on_system_scheme_changed(self, _scheme) -> None:
+        if self.theme_pref != qtheme.THEME_SYSTEM:
+            return
+        self.apply_theme(resolve_theme(qtheme.THEME_SYSTEM, system_scheme()))
+
     def toggle_theme(self) -> None:
         target = qtheme.THEME_LIGHT if self.theme_name == qtheme.THEME_DARK else qtheme.THEME_DARK
+        self.theme_pref = target
         self.apply_theme(target)
         self._save_config()
         # 唯一动画：200ms 淡入；用户关掉系统动画时直接切换。
@@ -584,6 +653,7 @@ class MainWindow(QMainWindow):
             self.setWindowOpacity(0.55)
             anim = QPropertyAnimation(self, b"windowOpacity")
             anim.setDuration(qtheme.DURATION["long"])
+            anim.setEasingCurve(QEasingCurve.OutCubic)
             anim.setStartValue(0.55)
             anim.setEndValue(1.0)
             anim.start()
@@ -627,6 +697,10 @@ class MainWindow(QMainWindow):
     def _open_more(self) -> None:
         menu = m3widgets.M3Menu(self)
         menu.set_palette(qtheme.palette(self.theme_name))
+        follow = menu.addAction("跟随系统主题")
+        follow.setCheckable(True)
+        follow.setChecked(self.theme_pref == qtheme.THEME_SYSTEM)
+        follow.triggered.connect(self.follow_system_theme)
         about = menu.addAction("关于专辑整理器")
         about.triggered.connect(self._show_about)
         reveal = menu.addAction("打开记录文件夹")
@@ -682,7 +756,7 @@ class MainWindow(QMainWindow):
             "conflict": self.conflict(),
             "unknown": self.unknown(),
             "lyrics": self.lyrics_switch.isChecked(),
-            "theme": self.theme_name,
+            "theme": self.theme_pref,
             "batch_limit": self.batch_limit(),
         }
         try:
@@ -1008,6 +1082,30 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             self.dialogs.message("打不开文件夹", str(exc), "知道了")
 
+    # ---------- 行右键动作 ----------
+
+    def _on_row_action(self, action: str, row: int) -> None:
+        if self.busy or not (0 <= row < len(self.items)):
+            return
+        item = self.items[row]
+        if action == "toggle":
+            index = self.model.index(row, m3widgets.COL_SELECT)
+            state = Qt.Unchecked if item.enabled else Qt.Checked
+            self.model.setData(index, state, Qt.CheckStateRole)
+        elif action == "copy_name":
+            self._copy_text(item.path.name, "文件名")
+        elif action == "copy_path":
+            self._copy_text(str(item.path), "完整路径")
+        elif action == "copy_target":
+            if item.target_dir is not None:
+                self._copy_text(str(item.target_dir), "目标路径")
+        elif action == "open_folder":
+            self._reveal(item.path.parent)
+
+    def _copy_text(self, text: str, label: str) -> None:
+        QApplication.clipboard().setText(text)
+        self.show_banner(f"已复制{label}")
+
     # ---------- 关闭 ----------
 
     def closeEvent(self, event) -> None:  # noqa: N802
@@ -1053,6 +1151,7 @@ def apply_dark_titlebar(window, dark: bool) -> bool:
 
 def run_gui(folder: str | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
+    install_tooltip_style(app)
     app.setApplicationName(APP_TITLE)
     # 窗口、任务栏、Alt+Tab 都从同一份绘制结果取图；记录对话框作为子窗口自动继承。
     app.setWindowIcon(appicon.icon())

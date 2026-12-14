@@ -75,6 +75,10 @@ def root_flacs(folder: Path) -> int:
 
 def main(folder: str) -> int:
     app = QApplication(sys.argv)
+    # 自检固定浅色起步，避免跟随系统主题时 [4] 的深浅断言受机器设置影响
+    cfgdir = _TEMP_HOME / "SongAlbumSorter"
+    cfgdir.mkdir(parents=True, exist_ok=True)
+    (cfgdir / "config.json").write_text('{"theme": "light"}', encoding="utf-8")
 
     source = Path(folder).resolve()
     media_before = library_fingerprint(source)
@@ -182,6 +186,22 @@ def main(folder: str) -> int:
     pump(app, 0.4)
     checks.append(f"[4b] 执行对话框按 Esc -> 取消，磁盘仍有 {root_flacs(source)} 个 flac")
     assert root_flacs(source) == before, "Esc 取消后不应移动任何文件"
+
+    # [4c] 右键菜单动作与省略文本提示
+    name_index = win.model.index(0, m3widgets.COL_NAME)
+    assert win.model.data(name_index, Qt.ToolTipRole) == win.items[0].name
+    select_index = win.model.index(0, m3widgets.COL_SELECT)
+    actions = win.table.row_menu_actions(select_index)
+    by_id = {key: enabled for key, _label, enabled in actions}
+    assert set(by_id) == {"toggle", "copy_name", "copy_path", "copy_target", "open_folder"}, by_id
+    assert by_id["copy_target"] == (win.items[0].target_dir is not None)
+    win._on_row_action("toggle", 0)
+    pump(app, 0.1)
+    assert not win.items[0].enabled
+    win._on_row_action("toggle", 0)
+    pump(app, 0.1)
+    assert win.items[0].enabled
+    checks.append("[4c] 单元格全文提示与右键菜单动作齐全，勾选可切换")
 
     # [5] 执行移动 + 自动续批（每批 2 首走三批）
     win.batch_edit.setText("2")

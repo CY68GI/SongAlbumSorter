@@ -24,7 +24,7 @@ from PySide6.QtCore import (  # noqa: E402
 )
 from PySide6.QtGui import QColor, QFocusEvent, QImage, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLineEdit, QStyle, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit, QStyle, QVBoxLayout, QWidget  # noqa: E402
 
 from song_sorter import m3widgets, qtheme  # noqa: E402
 
@@ -895,6 +895,7 @@ class SnackbarTest(unittest.TestCase):
         self.bar.show_message("已撤销", seconds=6)
         self.assertEqual(self.bar.message(), "已撤销")
         self.bar.dismiss()
+        QTest.qWait(260)
         self.assertFalse(self.bar.isVisible())
         self.assertFalse(self.bar._timer.isActive())
 
@@ -946,6 +947,33 @@ class DialogHostTest(unittest.TestCase):
         self.assertFalse(self.host.ask("开始整理", "将移动 5 首", "执行移动", "取消"))
         self.assertEqual(seen, {"host": True, "card": True, "confirm": True, "cancel": True})
         self.assertFalse(self.host.card.isVisible())
+
+    def test_focus_returns_to_trigger_after_close(self):
+        trigger = m3widgets.M3Button("触发", "filled", parent=self.window)
+        other = m3widgets.M3Button("其它", "text", parent=self.window)
+        trigger.move(10, 10)
+        other.move(10, 80)
+        trigger.show()
+        other.show()
+        other.setFocus(Qt.OtherFocusReason)
+        _app.processEvents()
+        trigger.setFocus(Qt.TabFocusReason)
+        _app.processEvents()
+        self.assertTrue(trigger.focus_ring_visible())
+        QTimer.singleShot(0, lambda: self.host.answer(False))
+        self.assertFalse(self.host.ask("标题", "正文"))
+        self.assertIs(QApplication.focusWidget(), trigger)
+        self.assertTrue(trigger.focus_ring_visible())
+
+    def test_open_and_close_are_animated(self):
+        import time
+
+        QTimer.singleShot(0, lambda: self.host.answer(False))
+        started = time.perf_counter()
+        self.assertFalse(self.host.ask("标题", "正文"))
+        elapsed = time.perf_counter() - started
+        self.assertGreater(elapsed, 0.12)
+        self.assertLess(elapsed, 2.0)
 
     def test_escape_cancels(self):
         QTimer.singleShot(0, lambda: QTest.keyClick(self.host, Qt.Key_Escape))
@@ -1318,6 +1346,176 @@ class ThemeAdoptionTest(unittest.TestCase):
         self.assertGreaterEqual(updated, 0)
         self.assertEqual(survivor._palette["surface"], DARK["surface"])
         self.assertNotIn(doomed, m3widgets.live_widgets())
+
+
+class FocusVisibilityTest(unittest.TestCase):
+    def setUp(self):
+        self.window = QWidget()
+        self.window.resize(420, 200)
+        self.first = m3widgets.M3Button("A", "filled", parent=self.window)
+        self.second = m3widgets.M3Button("B", "filled", parent=self.window)
+        layout = QVBoxLayout(self.window)
+        layout.addWidget(self.first)
+        layout.addWidget(self.second)
+        self.window.show()
+        _app.processEvents()
+
+    def tearDown(self):
+        self.window.deleteLater()
+
+    def test_keyboard_shows_ring_and_mouse_hides_it(self):
+        self.second.setFocus(Qt.TabFocusReason)
+        _app.processEvents()
+        self.assertTrue(self.second.focus_ring_visible())
+        QTest.mouseClick(self.first, Qt.LeftButton)
+        _app.processEvents()
+        self.assertTrue(self.first.hasFocus())
+        self.assertFalse(self.first.focus_ring_visible())
+        self.second.setFocus(Qt.TabFocusReason)
+        _app.processEvents()
+        self.assertTrue(self.second.focus_ring_visible())
+
+
+class ThemePreferenceTest(unittest.TestCase):
+    def test_resolve_theme(self):
+        from song_sorter import qgui
+
+        self.assertEqual(qgui.resolve_theme("system", "dark"), qtheme.THEME_DARK)
+        self.assertEqual(qgui.resolve_theme("system", "light"), qtheme.THEME_LIGHT)
+        self.assertEqual(qgui.resolve_theme("system", None), qtheme.THEME_LIGHT)
+        self.assertEqual(qgui.resolve_theme("dark", "light"), qtheme.THEME_DARK)
+        self.assertEqual(qgui.resolve_theme("bogus", "dark"), qtheme.THEME_DARK)
+
+    def test_theme_preference_from_config(self):
+        from song_sorter import qgui
+
+        self.assertEqual(qgui.theme_preference({}), qtheme.THEME_SYSTEM)
+        self.assertEqual(qgui.theme_preference({"theme": "bogus"}), qtheme.THEME_SYSTEM)
+        self.assertEqual(qgui.theme_preference({"theme": "light"}), qtheme.THEME_LIGHT)
+        self.assertEqual(qgui.theme_preference({"theme": "dark"}), qtheme.THEME_DARK)
+
+    def test_theme_choice_is_persisted(self):
+        import json
+        import tempfile
+        from pathlib import Path as _Path
+
+        from song_sorter import qgui
+
+        old_dir, old_file = qgui.CONFIG_DIR, qgui.CONFIG_FILE
+        with tempfile.TemporaryDirectory() as tmp:
+            qgui.CONFIG_DIR = _Path(tmp)
+            qgui.CONFIG_FILE = _Path(tmp) / "config.json"
+            try:
+                win = qgui.MainWindow()
+                win.show()
+                _app.processEvents()
+                win.toggle_theme()
+                saved = json.loads(qgui.CONFIG_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(saved["theme"], win.theme_name)
+                win.follow_system_theme()
+                saved = json.loads(qgui.CONFIG_FILE.read_text(encoding="utf-8"))
+                self.assertEqual(saved["theme"], qtheme.THEME_SYSTEM)
+                win.close()
+            finally:
+                qgui.CONFIG_DIR, qgui.CONFIG_FILE = old_dir, old_file
+
+    def test_tooltip_wake_up_delay(self):
+        from song_sorter import qgui
+
+        style = qgui.M3Style()
+        self.assertEqual(style.styleHint(QStyle.SH_ToolTip_WakeUpDelay), 400)
+
+
+class TableDesktopTest(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+
+        from song_sorter import qgui
+
+        class Item:
+            enabled = True
+            name = "很长的文件名" * 8 + ".flac"
+            artist = "歌手"
+            album = "专辑"
+            note = "说明"
+            target_dir = Path("C:/target")
+            path = Path("C:/source") / ("很长的文件名" * 8 + ".flac")
+
+        self.Path = Path
+        self.Item = Item
+        self.model = qgui.TrackTableModel()
+        self.table = m3widgets.TrackTable(LIGHT)
+        self.table.setModel(self.model)
+        self.table.resize(700, 240)
+        self.model.set_items([Item()], Path("C:/source"))
+        _app.processEvents()
+
+    def test_tooltip_returns_full_text(self):
+        index = self.model.index(0, m3widgets.COL_NAME)
+        self.assertEqual(self.model.data(index, Qt.ToolTipRole), self.Item.name)
+        self.assertEqual(self.model.data(self.model.index(0, m3widgets.COL_SELECT), Qt.ToolTipRole), None)
+
+    def test_shift_f10_opens_row_menu(self):
+        opened = []
+        self.table._open_row_menu = lambda index: opened.append(index.row())
+        self.table.setCurrentIndex(self.model.index(0, m3widgets.COL_NAME))
+        QTest.keyClick(self.table, Qt.Key_F10, Qt.ShiftModifier)
+        self.assertEqual(opened, [0])
+
+    def test_row_menu_actions_and_disabled_target(self):
+        index = self.model.index(0, m3widgets.COL_SELECT)
+        actions = self.table.row_menu_actions(index)
+        ids = [action[0] for action in actions]
+        self.assertEqual(ids, ["toggle", "copy_name", "copy_path", "copy_target", "open_folder"])
+        self.assertTrue(all(enabled for _key, _label, enabled in actions))
+        self.Item.target_dir = None
+        actions = self.table.row_menu_actions(index)
+        by_id = {key: enabled for key, _label, enabled in actions}
+        self.assertFalse(by_id["copy_target"])
+
+
+class ReducedMotionTest(unittest.TestCase):
+    def setUp(self):
+        self.original = m3widgets.motion_enabled
+        m3widgets.motion_enabled = lambda: False
+
+    def tearDown(self):
+        m3widgets.motion_enabled = self.original
+
+    def test_ripple_is_skipped(self):
+        button = m3widgets.M3Button("整理", "filled")
+        control = m3widgets.RippleController()
+        control.start(button, QPointF(4, 4))
+        self.assertIsNone(control.widget())
+
+    def test_switch_jumps_to_target(self):
+        switch = m3widgets.M3Switch()
+        switch.setChecked(True, animate=True)
+        self.assertTrue(switch.isChecked())
+        self.assertIsNone(switch._animation)
+        self.assertAlmostEqual(switch._position, 1.0)
+
+    def test_snackbar_hides_immediately(self):
+        host = QWidget()
+        bar = m3widgets.M3Snackbar(host)
+        bar.show_message("提示")
+        bar.dismiss()
+        self.assertFalse(bar.isVisible())
+
+
+class TokenStylesheetTest(unittest.TestCase):
+    def test_shape_and_weight_come_from_tokens(self):
+        shape = qtheme.SHAPES["medium"]
+        weight = qtheme.TYPE_SCALE["title_large"][2]
+        try:
+            qtheme.SHAPES["medium"] = 20
+            qtheme.TYPE_SCALE["title_large"] = (22, 28, 600, 0.0)
+            css = m3widgets.stylesheet(LIGHT)
+            self.assertIn("border-radius: 20px", css)
+            self.assertIn("font-weight: 600", css)
+        finally:
+            qtheme.SHAPES["medium"] = shape
+            qtheme.TYPE_SCALE["title_large"] = (22, 28, weight, 0.0)
 
 
 if __name__ == "__main__":

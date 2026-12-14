@@ -104,7 +104,8 @@ class TypeScaleTest(unittest.TestCase):
                 self.assertIn(f"{family}_{size}", qtheme.TYPE_SCALE)
 
     def test_interface_uses_eight_steps(self):
-        self.assertEqual(len(qtheme.INTERFACE_TYPE), 8)
+        self.assertEqual(len(qtheme.INTERFACE_TYPE), 9)
+        self.assertIn("headline_small", qtheme.INTERFACE_TYPE)
         for step in qtheme.INTERFACE_TYPE:
             self.assertIn(step, qtheme.TYPE_SCALE)
 
@@ -147,7 +148,8 @@ class ShapeAndMetricsTest(unittest.TestCase):
 
     def test_motion_tokens(self):
         self.assertEqual(qtheme.DURATION["extra_long"], 240)
-        self.assertEqual(sorted(qtheme.DURATION.values()), [100, 150, 200, 240])
+        self.assertEqual(qtheme.DURATION["dialog"], 250)
+        self.assertEqual(sorted(qtheme.DURATION.values()), [100, 150, 200, 240, 250])
         for curve in qtheme.EASING.values():
             self.assertEqual(len(curve), 4)
             self.assertTrue(all(0.0 <= v <= 1.0 for v in curve))

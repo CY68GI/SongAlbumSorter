@@ -11,7 +11,10 @@ from __future__ import annotations
 
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
+THEME_SYSTEM = "system"
 THEME_CHOICES = (THEME_LIGHT, THEME_DARK)
+# 用户偏好：system 表示跟随操作系统，light/dark 是明确选择。
+THEME_PREFERENCES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
 
 # seed 色：生成整套 tonal palette 的起点（延续项目主蓝）。
 SEED = "#2F6FEB"
@@ -140,8 +143,9 @@ TYPE_SCALE = {
     "label_small": (11, 16, 500, 0.5),
 }
 
-# 界面真实使用的 8 档。
+# 界面真实使用的 9 档。
 INTERFACE_TYPE = (
+    "headline_small",
     "title_large",
     "title_medium",
     "body_large",
@@ -193,7 +197,7 @@ ELEVATION = {
 # ---------------------------------------------------------------- 动效
 
 # 时长（毫秒）；界面动画不得超过 extra_long。
-DURATION = {"short": 100, "medium": 150, "long": 200, "extra_long": 240}
+DURATION = {"short": 100, "medium": 150, "long": 200, "extra_long": 240, "dialog": 250}
 
 # 缓动：强调曲线与标准曲线（都以"慢出"结尾）。
 EASING = {

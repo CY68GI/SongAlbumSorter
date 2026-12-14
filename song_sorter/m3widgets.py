@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
@@ -39,6 +40,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -169,7 +171,7 @@ QSS_TEMPLATE = Template(
         background: $inverse_surface;
         color: $inverse_on_surface;
         border: none;
-        border-radius: 4px;
+        border-radius: $radius_tooltip;
         padding: 6px 10px;
         font-size: $label_size;
     }
@@ -178,18 +180,18 @@ QSS_TEMPLATE = Template(
     QFrame#m3Card {
         background: $surface_container_low;
         border: none;
-        border-radius: 12px;
+        border-radius: $radius_card;
     }
     QFrame#m3CardRaised {
         background: $surface_container;
         border: none;
-        border-radius: 12px;
+        border-radius: $radius_card;
     }
     /* 设置面板：仅比 chrome 高一档的色调；纸面由 M3Paper 自绘（要带 1dp 描边）。 */
     QFrame#m3Panel {
         background: $surface_container_low;
         border: none;
-        border-radius: 12px;
+        border-radius: $radius_card;
     }
     QFrame#m3Divider {
         background: $outline_variant;
@@ -201,7 +203,7 @@ QSS_TEMPLATE = Template(
     QPushButton#m3Select {
         background: transparent;
         border: none;
-        border-radius: 4px;
+        border-radius: $radius_field;
         padding: 0;
     }
 
@@ -231,21 +233,21 @@ QSS_TEMPLATE = Template(
     QLineEdit#delegateEditor {
         background: $surface_container_lowest;
         border: 2px solid $primary;
-        border-radius: 4px;
+        border-radius: $radius_field;
         padding: 0 8px;
     }
     /* ---------- 菜单 ---------- */
     QMenu {
         background: $surface_container;
         border: 1px solid $outline_variant;
-        border-radius: 12px;
+        border-radius: $radius_menu;
         padding: 8px;
     }
     QMenu::item {
         background: transparent;
         color: $on_surface;
         padding: 10px 16px;
-        border-radius: 8px;
+        border-radius: $radius_menu_item;
         font-size: $body_size;
     }
     QMenu::item:selected { background: $hover_on_surface; }
@@ -315,11 +317,12 @@ QSS_TEMPLATE = Template(
     QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
     /* ---------- 文字层级 ---------- */
-    QLabel#titleLarge { font-size: $title_size; font-weight: 500; color: $on_surface; }
-    QLabel#titleMedium { font-size: $title_medium_size; font-weight: 500; color: $on_surface; }
+    QLabel#headlineSmall { font-size: $headline_size; font-weight: $headline_weight; color: $on_surface; }
+    QLabel#titleLarge { font-size: $title_size; font-weight: $title_weight; color: $on_surface; }
+    QLabel#titleMedium { font-size: $title_medium_size; font-weight: $title_medium_weight; color: $on_surface; }
     QLabel#bodyMedium { font-size: $body_size; color: $on_surface; }
     QLabel#bodySmall { font-size: $body_small_size; color: $on_surface_variant; }
-    QLabel#labelLarge { font-size: $label_size; font-weight: 500; color: $on_surface; }
+    QLabel#labelLarge { font-size: $label_size; font-weight: $label_weight; color: $on_surface; }
     QLabel#mutedText { color: $on_surface_variant; }
     QLabel#errorText { color: $error; }
 
@@ -335,7 +338,7 @@ QSS_TEMPLATE = Template(
     QFrame#recordsCard {
         background: $surface_container_low;
         border: none;
-        border-radius: 28px;
+        border-radius: $radius_dialog;
     }
     QListWidget#recordsList {
         background: transparent;
@@ -348,14 +351,14 @@ QSS_TEMPLATE = Template(
     QFrame#m3DialogCard {
         background: $surface_container_high;
         border: none;
-        border-radius: 28px;
+        border-radius: $radius_dialog;
     }
 
     /* ---------- 提示条 ---------- */
     QFrame#m3Snackbar {
         background: $inverse_surface;
         border: none;
-        border-radius: 4px;
+        border-radius: $radius_snackbar;
     }
     QFrame#m3Snackbar QLabel {
         color: $inverse_on_surface;
@@ -364,20 +367,42 @@ QSS_TEMPLATE = Template(
     """
 )
 
-# 模板里用到的名字（背景色都来自 palette，字阶数字来自 TYPE_SCALE）。
-_QSS_NUMBERS = {
+# 模板里用到的名字：字号/字重来自 TYPE_SCALE，圆角来自 COMPONENT_SHAPE。
+def _radius_px(component: str) -> str:
+    value = qtheme.SHAPES[qtheme.COMPONENT_SHAPE[component]]
+    return "9999px" if value < 0 else f"{value}px"
+
+
+def _weight(step: str) -> str:
+    return str(qtheme.TYPE_SCALE[step][2])
+
+
+def _qss_numbers() -> dict[str, str]:
+    return {
     "body_size": f"{qtheme.TYPE_SCALE['body_medium'][0]}px",
     "body_small_size": f"{qtheme.TYPE_SCALE['body_small'][0]}px",
+    "headline_size": f"{qtheme.TYPE_SCALE['headline_small'][0]}px",
     "title_size": f"{qtheme.TYPE_SCALE['title_large'][0]}px",
     "title_medium_size": f"{qtheme.TYPE_SCALE['title_medium'][0]}px",
     "label_size": f"{qtheme.TYPE_SCALE['label_medium'][0]}px",
-}
+    "headline_weight": _weight("headline_small"),
+    "title_weight": _weight("title_large"),
+    "title_medium_weight": _weight("title_medium"),
+    "label_weight": _weight("label_large"),
+    "radius_tooltip": _radius_px("text_field"),
+    "radius_field": _radius_px("text_field"),
+    "radius_card": _radius_px("card"),
+    "radius_menu": _radius_px("menu"),
+    "radius_menu_item": f"{qtheme.SHAPES['small']}px",
+    "radius_dialog": _radius_px("dialog"),
+    "radius_snackbar": _radius_px("snackbar"),
+    }
 
 
 def stylesheet(palette: dict[str, str]) -> str:
     """按当前 palette 生成整份 QSS（状态层用预计算复合色）。"""
     values = _derived(palette)
-    values.update(_QSS_NUMBERS)
+    values.update(_qss_numbers())
     return QSS_TEMPLATE.substitute(values)
 
 
@@ -528,6 +553,14 @@ class RippleController(QObject):
         self.cancel()
         self._widget = widget
         widget._ripple_origin = QPointF(origin)
+        if not motion_enabled():
+            widget._ripple_progress = 1.0
+            widget.update()
+            self._widget = None
+            widget._ripple_origin = None
+            widget._ripple_progress = 0.0
+            widget.update()
+            return
         widget._ripple_progress = 0.0
         widget.update()
 
@@ -667,6 +700,24 @@ ICON_GAP = 8
 #: 焦点环占控件外侧 5dp（3dp 环 + 2dp 偏移）。Qt 把 paintEvent 裁在控件矩形内，
 #: 所以要真把环画在外面，就必须在几何里先把这条带留出来（设计 D5）。
 FOCUS_INSET = qtheme.METRICS["focus_ring"] + qtheme.METRICS["focus_offset"]
+
+#: 这些焦点来源不显示焦点环：鼠标点按、窗口重新激活、弹层打开。
+_NON_KEYBOARD_FOCUS = (Qt.MouseFocusReason, Qt.ActiveWindowFocusReason, Qt.PopupFocusReason)
+
+
+def focus_is_visible(reason) -> bool:
+    """焦点环只在键盘来源出现（设计 D2）。"""
+    return reason not in _NON_KEYBOARD_FOCUS
+
+
+def motion_enabled() -> bool:
+    """系统是否允许界面动画；关闭时所有过渡直接到终态。"""
+    app = QApplication.instance()
+    if not app:
+        return False
+    if app.platformName() == "offscreen":
+        return True
+    return app.isEffectEnabled(Qt.UI_AnimateCombo)
 
 
 # ---------------------------------------------------------------- 阴影
@@ -886,6 +937,7 @@ class _M3Interactive:
         self._hover = False
         self._pressed = False
         self._focused = False
+        self._focus_visible = True
         self._ripple_origin: QPointF | None = None
         self._ripple_progress = 0.0
 
@@ -938,7 +990,7 @@ class _M3Interactive:
         layers: list[tuple[str, float]] = []
         if self._hover:
             layers.append((overlay, qtheme.STATE["hover"]))
-        if self._focused:
+        if self._focused and self._focus_visible:
             layers.append((overlay, qtheme.STATE["focus"]))
         if self._pressed:
             layers.append((overlay, qtheme.STATE["pressed"]))
@@ -1060,6 +1112,9 @@ class _M3Interactive:
         """自申报的装饰矩形（设计 D7）：焦点环的预留带。"""
         return {"focus": self.focus_ring_rect()}
 
+    def focus_ring_visible(self) -> bool:
+        return self._focused and self._focus_visible
+
     # ---------- 交互 ----------
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -1075,6 +1130,7 @@ class _M3Interactive:
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self.update()
         super().focusInEvent(event)
 
@@ -1097,7 +1153,7 @@ class _M3Interactive:
         return qtheme.THEME_LIGHT
 
 
-class M3Button(QPushButton, _M3Interactive):
+class M3Button(_M3Interactive, QPushButton):
     """五型按钮：filled / tonal / outlined / text / icon。全部 40dp 高、全圆、自绘。"""
 
     def __init__(
@@ -1179,7 +1235,7 @@ class M3Button(QPushButton, _M3Interactive):
         painter = QPainter(self)
         rect = self.paint_surface(painter)
         self.paint_content(painter, rect)
-        if self._focused:
+        if self._focused and self._focus_visible:
             self.paint_focus_ring(painter, rect)
         painter.end()
 
@@ -1265,7 +1321,7 @@ class M3IconButton(M3Button):
         qicons.paint(painter, self.icon_name, box, self.content_color())
 
 
-class M3Fab(QPushButton, _M3Interactive):
+class M3Fab(_M3Interactive, QPushButton):
     """扩展 FAB：56dp 高、16dp 圆角、图标 + 文字，是窗口里唯一的最高强调。"""
 
     def __init__(self, text: str, icon: str = "arrow_downward", parent: QWidget | None = None):
@@ -1355,7 +1411,7 @@ class M3Fab(QPushButton, _M3Interactive):
             Qt.AlignLeft | Qt.AlignVCenter,
             text,
         )
-        if self._focused:
+        if self._focused and self._focus_visible:
             self.paint_focus_ring(painter, rect)
         painter.end()
 
@@ -1830,6 +1886,7 @@ class M3Select(QWidget):
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self.update()
         super().focusInEvent(event)
 
@@ -1879,7 +1936,7 @@ class M3Select(QWidget):
 # ---------------------------------------------------------------- 分段按钮
 
 
-class _M3Segment(QPushButton, _M3Interactive):
+class _M3Segment(_M3Interactive, QPushButton):
     """分段按钮的一段：自绘底色与状态层，外圈与分隔线拼出整组的轮廓。
 
     焦点指示按设计 D5 由**整组**画一个环：每段把整组轮廓路径裁到自己的矩形
@@ -2171,6 +2228,7 @@ class M3SegmentedButton(QWidget):
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self._sync_focus_ring()
         super().focusInEvent(event)
 
@@ -2180,12 +2238,13 @@ class M3SegmentedButton(QWidget):
         super().focusOutEvent(event)
 
     def _sync_focus_ring(self) -> None:
+        visible = self._focused and getattr(self, "_focus_visible", True)
         for button in self._buttons:
-            button._group_focused = self._focused
+            button._group_focused = visible
             button.update()
 
     def focus_ring_visible(self) -> bool:
-        return self._focused
+        return self._focused and getattr(self, "_focus_visible", True)
 
     def set_palette(self, palette: dict[str, str]) -> None:
         self._palette = palette
@@ -2262,10 +2321,16 @@ class M3Switch(QWidget):
     def _animate_to(self, target: float) -> None:
         if self._animation is not None:
             self._animation.stop()
+            self._animation = None
+        if not motion_enabled():
+            self._position = float(target)
+            self.update()
+            return
         animation = QVariantAnimation(self)
         animation.setStartValue(self._position)
         animation.setEndValue(target)
         animation.setDuration(qtheme.DURATION["long"])
+        animation.setEasingCurve(QEasingCurve.OutCubic)
         animation.valueChanged.connect(self._on_step)
         animation.finished.connect(self.update)
         self._animation = animation
@@ -2308,6 +2373,7 @@ class M3Switch(QWidget):
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self.update()
         super().focusInEvent(event)
 
@@ -2364,7 +2430,7 @@ class M3Switch(QWidget):
         painter.setBrush(QColor(thumb_color))
         painter.drawEllipse(thumb)
 
-        if self._focused:
+        if self._focused and getattr(self, "_focus_visible", True):
             self._paint_focus_ring(painter, track, radius)
         painter.end()
 
@@ -2489,6 +2555,7 @@ class M3CheckBox(QWidget):
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self.update()
         super().focusInEvent(event)
 
@@ -2498,7 +2565,7 @@ class M3CheckBox(QWidget):
         super().focusOutEvent(event)
 
     def focus_ring_visible(self) -> bool:
-        return self._focused
+        return self._focused and getattr(self, "_focus_visible", True)
 
     def box_rect(self) -> QRectF:
         """没有文字时（表头全选）方框居中，与行首勾选框同轴。"""
@@ -2527,7 +2594,7 @@ class M3CheckBox(QWidget):
                 self._text,
             )
         # 表头那只全选框没有文字，焦点环不能跟着文字一起被跳过
-        if self._focused:
+        if self._focused and getattr(self, "_focus_visible", True):
             # 3dp 外环 + 2dp 偏移，画在方框外侧（勾选框自己有 48dp 触摸目标）
             width = float(qtheme.METRICS["focus_ring"])
             offset = float(qtheme.METRICS["focus_offset"])
@@ -2657,6 +2724,7 @@ class M3Snackbar(QFrame):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.dismiss)
+        self._anim: QPropertyAnimation | None = None
         self.hide()
 
     def set_palette(self, palette: dict[str, str]) -> None:
@@ -2668,17 +2736,67 @@ class M3Snackbar(QFrame):
     def message(self) -> str:
         return self.label.text()
 
+    def _opacity_effect(self) -> QGraphicsOpacityEffect | None:
+        effect = self.graphicsEffect()
+        if effect is not None and not isinstance(effect, QGraphicsOpacityEffect):
+            return None
+        if effect is None:
+            effect = QGraphicsOpacityEffect(self)
+            effect.setOpacity(1.0)
+            self.setGraphicsEffect(effect)
+        return effect
+
+    def _fade(self, end: float, hide_after: bool = False) -> None:
+        effect = self._opacity_effect()
+        if effect is None:
+            if hide_after:
+                self.hide()
+            return
+        if self._anim is not None:
+            self._anim.stop()
+            self._anim = None
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(qtheme.DURATION["long"])
+        animation.setStartValue(effect.opacity())
+        animation.setEndValue(end)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        if hide_after:
+            animation.finished.connect(self._finish_hide)
+        self._anim = animation
+        animation.start()
+
+    def _finish_hide(self) -> None:
+        self._anim = None
+        self.hide()
+
     def show_message(self, text: str, seconds: int = 6) -> None:
         """显示一条提示；新提示替换旧提示，计时重来。"""
+        self._timer.stop()
+        if self._anim is not None:
+            self._anim.stop()
+            self._anim = None
         self.label.setText(text)
         self._elide_to(self.width())
+        was_visible = self.isVisible()
+        effect = self._opacity_effect()
+        if not was_visible and motion_enabled() and effect is not None:
+            effect.setOpacity(0.0)
         self.show()
         self.raise_()
+        if not was_visible and motion_enabled():
+            self._fade(1.0)
+        elif effect is not None:
+            effect.setOpacity(1.0)
         self._timer.start(max(1, seconds) * 1000)
 
     def dismiss(self) -> None:
         self._timer.stop()
-        self.hide()
+        if not self.isVisible():
+            return
+        if motion_enabled():
+            self._fade(0.0, hide_after=True)
+        else:
+            self.hide()
 
     def fit(self, available: int) -> None:
         """按可用宽度定宽，长文本省略而不撑破布局。"""
@@ -2712,6 +2830,8 @@ class M3DialogHost(QWidget):
         self._palette = _adopt(self)
         self._result = False
         self._loop: QEventLoop | None = None
+        self._closing = False
+        self._opacity_anim: QPropertyAnimation | None = None
         self._buttons: list[M3Button] = []
         self._cancel_index = -1
         self._focus_index = 0
@@ -2720,7 +2840,9 @@ class M3DialogHost(QWidget):
         shadow = QGraphicsDropShadowEffect(self._card)
         shadow.setBlurRadius(24)
         shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 96))
+        shadow_color = QColor(self._palette["shadow"])
+        shadow_color.setAlphaF(0.38)
+        shadow.setColor(shadow_color)
         self._card.setGraphicsEffect(shadow)
         self._body = QVBoxLayout(self._card)
         self._body.setContentsMargins(
@@ -2731,7 +2853,7 @@ class M3DialogHost(QWidget):
         )
         self._body.setSpacing(16)
         self.title_label = QLabel("")
-        self.title_label.setObjectName("titleLarge")
+        self.title_label.setObjectName("headlineSmall")
         self.title_label.setWordWrap(True)
         self.text_label = QLabel("")
         self.text_label.setObjectName("bodyMedium")
@@ -2855,10 +2977,22 @@ class M3DialogHost(QWidget):
 
     def _run(self) -> bool:
         self._result = False
+        trigger = QApplication.focusWidget()
+        keyboard = bool(getattr(trigger, "_focus_visible", False))
         self._reposition()
-        self.show()
-        self._card.show()
-        self.raise_()
+        effect = self._opacity_effect()
+        if effect is not None and motion_enabled():
+            effect.setOpacity(0.0)
+            self.show()
+            self._card.show()
+            self.raise_()
+            self._animate_opacity(0.0, 1.0, qtheme.DURATION["dialog"])
+        else:
+            if effect is not None:
+                effect.setOpacity(1.0)
+            self.show()
+            self._card.show()
+            self.raise_()
         self.grabKeyboard()
         self.setFocus(Qt.PopupFocusReason)
         self._focus_index = 0
@@ -2869,13 +3003,64 @@ class M3DialogHost(QWidget):
         try:
             self._loop.exec()
         finally:
+            self._closing = True
+            if motion_enabled() and self.isVisible():
+                self._animate_opacity(1.0, 0.0, qtheme.DURATION["long"], wait=True)
             self.releaseKeyboard()
             self._loop = None
             self._card.hide()
             self.hide()
+            self._closing = False
+            self._restore_focus(trigger, keyboard)
         return self._result
 
+    def _opacity_effect(self) -> QGraphicsOpacityEffect | None:
+        effect = self.graphicsEffect()
+        if effect is not None and not isinstance(effect, QGraphicsOpacityEffect):
+            return None
+        if effect is None:
+            effect = QGraphicsOpacityEffect(self)
+            effect.setOpacity(1.0)
+            self.setGraphicsEffect(effect)
+        return effect
+
+    def _animate_opacity(self, start: float, end: float, duration: int, wait: bool = False) -> None:
+        effect = self._opacity_effect()
+        if effect is None:
+            return
+        if self._opacity_anim is not None:
+            self._opacity_anim.stop()
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setStartValue(start)
+        animation.setEndValue(end)
+        animation.setDuration(duration)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        self._opacity_anim = animation
+        if not wait:
+            animation.start()
+            return
+        loop = QEventLoop(self)
+        animation.finished.connect(loop.quit)
+        animation.start()
+        QTimer.singleShot(duration + 80, loop.quit)
+        loop.exec()
+        self._opacity_anim = None
+
+    def _restore_focus(self, trigger, keyboard: bool) -> None:
+        if trigger is not None:
+            try:
+                if trigger.isVisible():
+                    trigger.setFocus(Qt.TabFocusReason if keyboard else Qt.MouseFocusReason)
+                    return
+            except RuntimeError:
+                pass
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.setFocus()
+
     def _finish(self, value: bool) -> None:
+        if self._closing:
+            return
         self._result = bool(value)
         if self._loop is not None:
             self._loop.quit()
@@ -3110,6 +3295,7 @@ class TrackTable(QTableView):
     """结果表：48dp 行、无网格竖线、列宽按视口比例算一次并保持稳定。"""
 
     select_all_toggled = Signal(bool)
+    context_action = Signal(str, int)  # (动作 id, 行号)
 
     SELECT_WIDTH = 64
     RATIOS = {COL_NAME: 0.26, COL_ARTIST: 0.13, COL_ALBUM: 0.21, COL_TARGET: 0.21, COL_NOTE: 0.19}
@@ -3163,6 +3349,7 @@ class TrackTable(QTableView):
         self.viewport().installEventFilter(self)
         # 焦点环画在覆盖层里：视口是子控件，父级 paintEvent 画的环会被它盖住
         self._focused = False
+        self._focus_visible = True
         self.ring = FocusRingOverlay(self, palette, shape="medium")
         _LIVE_WIDGETS.add(self)  # 主题切换时由登记表统一重刷（设计 D2）
 
@@ -3235,6 +3422,7 @@ class TrackTable(QTableView):
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         self._focused = True
+        self._focus_visible = focus_is_visible(event.reason())
         self._sync_focus_ring()
         super().focusInEvent(event)
 
@@ -3244,14 +3432,15 @@ class TrackTable(QTableView):
         super().focusOutEvent(event)
 
     def _sync_focus_ring(self) -> None:
+        visible = self._focused and getattr(self, "_focus_visible", True)
         self.ring.setGeometry(self.rect())
-        self.ring.setVisible(self._focused)
-        if self._focused:
+        self.ring.setVisible(visible)
+        if visible:
             self.ring.raise_()
             self.ring.update()
 
     def focus_ring_visible(self) -> bool:
-        return self._focused
+        return self._focused and getattr(self, "_focus_visible", True)
 
     def decor_rects(self) -> dict[str, QRectF]:
         """自申报：覆盖层画的那圈焦点环（设计 D7）。"""
@@ -3274,6 +3463,58 @@ class TrackTable(QTableView):
         super().showEvent(event)
         self.resize_columns()
         self._sync_focus_ring()
+
+    # ---------- 右键菜单 ----------
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        index = self.indexAt(event.pos())
+        if not index.isValid():
+            index = self.currentIndex()
+        if index.isValid():
+            self._open_row_menu(index)
+        event.accept()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Menu or (
+            event.key() == Qt.Key_F10 and event.modifiers() & Qt.ShiftModifier
+        ):
+            index = self.currentIndex()
+            if index.isValid():
+                self._open_row_menu(index)
+                return
+        super().keyPressEvent(event)
+
+    def row_menu_actions(self, index) -> list[tuple[str, str, bool]]:
+        """该行可用的右键动作 (id, 文案, 是否可用)，供菜单与自检共用。"""
+        if not index.isValid():
+            return []
+        item = self.model().data(index, Qt.UserRole)
+        if item is None:
+            return []
+        return [
+            ("toggle", "取消勾选这一行" if item.enabled else "勾选这一行", True),
+            ("copy_name", "复制文件名", True),
+            ("copy_path", "复制文件完整路径", True),
+            ("copy_target", "复制目标路径", item.target_dir is not None),
+            ("open_folder", "打开所在文件夹", True),
+        ]
+
+    def _open_row_menu(self, index) -> None:
+        actions = self.row_menu_actions(index)
+        if not actions:
+            return
+        self.setCurrentIndex(index)
+        menu = M3Menu(self)
+        menu.set_palette(self.delegate_.map)
+        chosen: dict = {}
+        for action_id, label, enabled in actions:
+            action = menu.addAction(label)
+            action.setEnabled(enabled)
+            chosen[action] = action_id
+        anchor = self.viewport().mapToGlobal(self.visualRect(index).center())
+        picked = menu.exec(anchor)
+        if picked is not None and picked in chosen:
+            self.context_action.emit(chosen[picked], index.row())
 
     def _on_entered(self, index) -> None:
         if index.row() != self.delegate_.hover_row:
